@@ -292,6 +292,29 @@ def _refresh_output_path():
         return os.path.join(user_profile, 'teams-record-work', 'out', 'teams-decrypted.db')
     return _SNAPSHOT
 
+# 1.3.7: KnoxTeams.exe 가 decrypt 스크립트를 Node 로 실행하지 않고 앱(Chromium)으로 뜨면 stderr 가 GPU·캐시 로그로 가득 차
+# 실제 원인(stdout 의 ERROR 줄)이 가려졌다. Chromium 로그 줄을 빼고 원인을 보여 주며, 그 경우를 따로 안내한다.
+_CHROMIUM_LOG_RE = re.compile(r'^\[\d+:\d+/\d+\.\d+:(?:ERROR|WARNING|INFO|FATAL|VERBOSE\d*):', re.M)
+RUN_AS_NODE_BLOCKED = ('Knox Teams 가 복호화 스크립트를 Node 로 실행하지 않고 앱으로 실행했습니다'
+                       '(ELECTRON_RUN_AS_NODE 미적용 — Knox Teams 업데이트로 막힌 것으로 보입니다). '
+                       'DB 키 문제가 아니므로 키를 다시 캡처해도 해결되지 않습니다.')
+
+def _meaningful_lines(text):
+    return [x.strip() for x in (text or '').splitlines() if x.strip() and not _CHROMIUM_LOG_RE.match(x.strip())]
+
+def refresh_error(returncode, stdout, stderr, output_updated):
+    """refresh_archive.bat 결과를 사람이 읽을 오류 문장으로(None = 성공)."""
+    if returncode == 0 and output_updated:
+        return None
+    out_lines, err_lines = _meaningful_lines(stdout), _meaningful_lines(stderr)
+    errors = [x for x in out_lines + err_lines if 'ERROR' in x or '_ERR' in x]
+    detail = ' / '.join((errors or (err_lines + out_lines))[-3:])
+    blocked = bool(_CHROMIUM_LOG_RE.search(stderr or '') or _CHROMIUM_LOG_RE.search(stdout or '')) and 'EXPORT_OK' not in (stdout or '')
+    head = RUN_AS_NODE_BLOCKED + ' ' if blocked else ''
+    if returncode == 0:
+        return (head + '복호화 산출물 미갱신 — 복호화 실패 의심: ' + detail)[:600]
+    return (head + 'exit %d: %s' % (returncode, detail or '(출력 없음)'))[:600]
+
 def _last_lines(text, limit=20):
     return '\n'.join((text or '').splitlines()[-limit:])
 
@@ -1384,13 +1407,7 @@ class H(BaseHTTPRequestHandler):
                 _log_refresh(proc, before_mtime, after_mtime, ok)
                 import datetime as _dt
                 at = _dt.datetime.now().strftime('%H:%M:%S')
-                tail_text = ((proc.stderr or '').strip() or (proc.stdout or '').strip()).replace('\n', ' ')
-                if ok:
-                    err = None
-                elif proc.returncode == 0:
-                    err = ('복호화 산출물 미갱신 — 복호화 실패 의심: ' + tail_text[-300:])[:400]
-                else:
-                    err = ('exit %d: %s' % (proc.returncode, tail_text[-320:]))[:400]
+                err = None if ok else refresh_error(proc.returncode, proc.stdout, proc.stderr, after_mtime > before_mtime)
                 self._send(json.dumps({'ok': ok, 'at': at, 'error': err}).encode('utf-8'),
                            'application/json; charset=utf-8')
             except subprocess.TimeoutExpired:

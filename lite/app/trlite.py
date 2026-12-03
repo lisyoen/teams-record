@@ -327,6 +327,26 @@ def parse_merge_output(text: str) -> dict:
     return result
 
 
+# 1.3.7: Electron(Chromium) logs such as "[35180:1203/134910.075:ERROR:gpu\ipc\host\gpu_disk_cache.cc:737] ..." mean
+# KnoxTeams.exe started as the desktop app instead of running decrypt_export.js as Node (ELECTRON_RUN_AS_NODE ignored,
+# e.g. a Knox Teams update that turned the RunAsNode fuse off). That is not a key problem: capturing the key again
+# cannot fix it, so stop at the first attempt and say so instead of asking for another capture.
+CHROMIUM_LOG_RE = re.compile(r"^\[\d+:\d+/\d+\.\d+:(?:ERROR|WARNING|INFO|FATAL|VERBOSE\d*):", re.M)
+RUN_AS_NODE_BLOCKED = ("Knox Teams 가 복호화 스크립트를 Node 로 실행하지 않고 앱으로 실행했습니다"
+                       "(ELECTRON_RUN_AS_NODE 미적용 — Knox Teams 업데이트로 막힌 것으로 보입니다). "
+                       "DB 키 문제가 아니므로 키를 다시 캡처해도 해결되지 않습니다. Teams Record 업데이트가 필요합니다.")
+
+
+def run_as_node_blocked(out: str) -> bool:
+    return bool(CHROMIUM_LOG_RE.search(out or "")) and "EXPORT_OK" not in (out or "")
+
+
+def meaningful(out: str, limit: int = 2000) -> str:
+    """Output without Chromium log lines (they bury the real error)."""
+    lines = [x for x in (out or "").splitlines() if x.strip() and not CHROMIUM_LOG_RE.match(x)]
+    return "\n".join(lines)[-limit:]
+
+
 def run_step(cmd: list, env: dict, timeout: float, label: str) -> str:
     try:
         proc = subprocess.run(cmd, env=env, capture_output=True, timeout=max(timeout, 1),
@@ -335,8 +355,11 @@ def run_step(cmd: list, env: dict, timeout: float, label: str) -> str:
         raise LiteError(EXIT_TIMEOUT, f"{label} 단계가 시간 안에 끝나지 않았습니다.")
     out = (proc.stdout or b"").decode("utf-8", "replace") + (proc.stderr or b"").decode("utf-8", "replace")
     append_log("refresh.log", f"[{label}] rc={proc.returncode}\n{out.strip()}")
+    if label in ("decrypt", "verify") and run_as_node_blocked(out):
+        raise LiteError(EXIT_REFRESH_FAILED, RUN_AS_NODE_BLOCKED,
+                        f"exit {proc.returncode}\n{meaningful(out) or '(Chromium 로그 외 출력 없음)'}")
     if proc.returncode != 0:
-        raise LiteError(EXIT_REFRESH_FAILED, f"{label} 단계가 실패했습니다(exit {proc.returncode}).", out[-2000:])
+        raise LiteError(EXIT_REFRESH_FAILED, f"{label} 단계가 실패했습니다(exit {proc.returncode}).", meaningful(out) or out[-2000:])
     return out
 
 
@@ -1011,7 +1034,7 @@ def main(argv=None) -> int:
                 result = do_refresh(args.timeout)
             except LiteError as err:
                 update_state(last_refresh_ok=False, last_refresh_error_code=err.code,
-                             last_refresh_needs_key=err.code == EXIT_NO_KEY or "복호화" in err.message)
+                             last_refresh_needs_key=err.code == EXIT_NO_KEY or ("복호화" in err.message and err.message != RUN_AS_NODE_BLOCKED))
                 append_log("refresh.log", f"FAILED code={err.code} {err.message}")
                 raise
             if not args.no_update:
