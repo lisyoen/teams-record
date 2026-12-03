@@ -45,6 +45,8 @@ ENTRIES = {
     "app/sqlite3.js": "publish/work/sqlite3.js",
     "app/sqlite3-binding.js": "publish/work/sqlite3-binding.js",
     "app/trace.js": "publish/work/trace.js",
+    "app/node/node.exe": "publish/work/node/node.exe",
+    "app/node/NODE-VERSION.txt": "publish/work/node/NODE-VERSION.txt",
     "app/spawn_key.py": "publish/work/spawn_key.py",
 }
 GENERATED = ("VERSION", "app/VERSION")

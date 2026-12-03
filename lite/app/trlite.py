@@ -209,6 +209,25 @@ def runtime_python() -> str:
     return str(exe) if exe.is_file() else sys.executable
 
 
+def node_exe() -> str:
+    """1.3.8: 번들한 32비트(ia32) Node 로 decrypt_export.js 를 직접 실행한다.
+    Knox Teams 2.1.96.6 부터 ELECTRON_RUN_AS_NODE 퓨즈가 꺼져 KnoxTeams.exe 로는
+    복호화 스크립트를 Node 로 돌릴 수 없다. sqlcipher 바인딩이 napi-v6-win32-ia32 라
+    반드시 32비트 Node 여야 하며, 번들 node.exe 는 app/ 아래에 있어 기존 update 경로로 교체된다."""
+    exe = APP_DIR / "node" / "node.exe"
+    return str(exe) if exe.is_file() else ""
+
+
+def decrypt_cmd(knox: Path) -> list:
+    """복호화/검증 실행 커맨드. 번들 node.exe 가 있으면 그것으로, 없으면
+    예전 Knox 빌드 호환용으로 KnoxTeams.exe(ELECTRON_RUN_AS_NODE) 로 폴백한다."""
+    script = str(APP_DIR / "decrypt_export.js")
+    node = node_exe()
+    if node:
+        return [node, script]
+    return [str(knox / "KnoxTeams.exe"), script]
+
+
 # ------------------------------------------------------------------ key store
 def _dpapi(data: bytes, protect: bool) -> bytes:
     if os.name != "nt":
@@ -413,7 +432,7 @@ def do_refresh(timeout: float) -> dict:
                 shutil.rmtree(out_dir, ignore_errors=True)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 log("[2/3] decrypt snapshot")
-                out = run_step([str(knox / "KnoxTeams.exe"), str(APP_DIR / "decrypt_export.js")], env, remaining, "decrypt")
+                out = run_step(decrypt_cmd(knox), env, remaining, "decrypt")
                 if "EXPORT_OK" in out and decrypted.is_file():
                     used = key
                     break
@@ -510,7 +529,7 @@ def do_verify_key(timeout: float) -> dict:
                         dst.unlink()
                 shutil.rmtree(out_dir, ignore_errors=True)
                 out_dir.mkdir(parents=True, exist_ok=True)
-                out = run_step([str(knox / "KnoxTeams.exe"), str(APP_DIR / "decrypt_export.js")], env, remaining, "verify")
+                out = run_step(decrypt_cmd(knox), env, remaining, "verify")
                 if "EXPORT_OK" in out and decrypted.is_file():
                     used = key
                     break
