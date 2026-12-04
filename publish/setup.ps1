@@ -121,6 +121,15 @@ function Get-RequiredSources {
             Destination = Join-Path $WorkDir $name
         }
     }
+    # 1.3.9: bundle a 32-bit node.exe so decrypt runs without KnoxTeams.exe (ELECTRON_RUN_AS_NODE blocked on Knox 2.1.96.6+).
+    foreach ($name in @('node\node.exe', 'node\NODE-VERSION.txt')) {
+        $items += [pscustomobject]@{
+            Group = 'work'
+            Name = $name
+            Source = Join-Path $workSource $name
+            Destination = Join-Path $WorkDir $name
+        }
+    }
 
     $electronSource = Join-Path $RepoRoot 'electron'
     foreach ($name in @('main.js', 'package.json', 'package-lock.json', 'teams-viewer-electron.bat')) {

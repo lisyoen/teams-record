@@ -23,6 +23,7 @@ WHITELIST = (
     "publish/work/decrypt_export.js", "publish/work/sqlite3.js",
     "publish/work/sqlite3-binding.js", "publish/work/trace.js",
     "publish/work/spawn_key.py", "publish/work/hook_napi.py",
+    "publish/work/node/node.exe", "publish/work/node/NODE-VERSION.txt",
     "viewer/server.py", "viewer/merge_archive.py", "viewer/refresh_archive.bat",
     "viewer/start_viewer.bat", "viewer/teams-viewer.bat", "viewer/update-check.bat",
     "electron/main.js", "electron/package.json", "electron/package-lock.json",

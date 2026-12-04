@@ -48,7 +48,11 @@ set ELECTRON_RUN_AS_NODE=1
 set "TEAMS_DB_DIR=%WORK%\out"
 if not exist "%TEAMS_DB_DIR%" mkdir "%TEAMS_DB_DIR%"
 del /q "%WORK%\out\teams-decrypted.db*" 2>nul
-"%KEXE%" "%WORK%\decrypt_export.js"
+REM 1.3.9: Knox Teams 2.1.96.6+ disabled ELECTRON_RUN_AS_NODE, so KnoxTeams.exe runs as the app, not Node.
+REM Prefer a bundled 32-bit node.exe (napi-v6-win32-ia32); fall back to a co-installed Teams Record Lite node.exe, then KnoxTeams.exe.
+set "NODEEXE=%WORK%\node\node.exe"
+if not exist "%NODEEXE%" set "NODEEXE=%LOCALAPPDATA%\teams-record-lite\app\node\node.exe"
+if exist "%NODEEXE%" ("%NODEEXE%" "%WORK%\decrypt_export.js") else ("%KEXE%" "%WORK%\decrypt_export.js")
 if errorlevel 1 (echo   ERROR: decrypt failed with exit code %errorlevel% & endlocal & exit /b 2)
 if not exist "%WORK%\out\teams-decrypted.db" (echo   ERROR: decrypt produced no output & endlocal & exit /b 2)
 

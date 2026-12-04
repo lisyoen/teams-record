@@ -26,6 +26,19 @@ xcopy /E /Y /I "%UPDATE_DIR%\teams-record-main\viewer\*" "%VIEWER_DIR%" >nul
 if errorlevel 1 goto :copy_failed
 copy /Y "%UPDATE_DIR%\teams-record-main\VERSION" "%VIEWER_DIR%VERSION" >nul
 if errorlevel 1 goto :copy_failed
+
+REM 1.3.9: deliver the bundled 32-bit node.exe and decrypt runtime into WORK so refresh can decrypt
+REM without KnoxTeams.exe (ELECTRON_RUN_AS_NODE blocked on Knox 2.1.96.6+).
+set "WORKDIR=%USERPROFILE%\teams-record-work"
+set "SRCWORK=%UPDATE_DIR%\teams-record-main\publish\work"
+if exist "%SRCWORK%\node\node.exe" (
+  if not exist "%WORKDIR%\node" mkdir "%WORKDIR%\node" >nul 2>&1
+  copy /Y "%SRCWORK%\node\node.exe" "%WORKDIR%\node\node.exe" >nul 2>&1
+  copy /Y "%SRCWORK%\node\NODE-VERSION.txt" "%WORKDIR%\node\NODE-VERSION.txt" >nul 2>&1
+)
+if exist "%SRCWORK%\decrypt_export.js" copy /Y "%SRCWORK%\decrypt_export.js" "%WORKDIR%\decrypt_export.js" >nul 2>&1
+if exist "%SRCWORK%\sqlite3.js" copy /Y "%SRCWORK%\sqlite3.js" "%WORKDIR%\sqlite3.js" >nul 2>&1
+if exist "%SRCWORK%\sqlite3-binding.js" copy /Y "%SRCWORK%\sqlite3-binding.js" "%WORKDIR%\sqlite3-binding.js" >nul 2>&1
 call :log OK %LOCAL_VERSION% to %REMOTE_VERSION%
 goto :cleanup
 
