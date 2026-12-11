@@ -5,13 +5,28 @@ param(
     [string]$KnoxRoot,
     [switch]$ShortcutOnly,
     [switch]$SkipDependencies,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [string]$LogFile,
+    [string]$ErrorFile
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
+
+# 1.4.1: install.ps1 이 자식 프로세스로 실행하면 부모 설치 로그에 이 스크립트 출력이 남지 않는다.
+# 자체 로그(-LogFile)를 남기고, 실패 원인을 -ErrorFile 에 써서 설치 실패 팝업에 보이게 한다.
+if ($LogFile) { try { Start-Transcript -LiteralPath $LogFile -Append -Force | Out-Null } catch {} }
+trap {
+    $setupError = $_.Exception.Message
+    Write-Host "[실패] $setupError" -ForegroundColor Red
+    if ($ErrorFile) {
+        try { [IO.File]::WriteAllText($ErrorFile, $setupError, (New-Object System.Text.UTF8Encoding($false))) } catch {}
+    }
+    try { Stop-Transcript | Out-Null } catch {}
+    exit 1
+}
 
 $TaskName = 'TeamsRecordViewer'
 
@@ -219,6 +234,10 @@ function Initialize-SystemProxy {
             $env:PIP_PROXY = $script:ProxyUri
             $env:NPM_CONFIG_PROXY = $script:ProxyUri
             $env:NPM_CONFIG_HTTPS_PROXY = $script:ProxyUri
+            # Electron 바이너리는 npm 이 아니라 @electron/get 이 GitHub 에서 받으므로 별도 프록시 설정이 필요하다.
+            $env:ELECTRON_GET_USE_PROXY = '1'
+            $env:GLOBAL_AGENT_HTTPS_PROXY = $script:ProxyUri
+            $env:GLOBAL_AGENT_HTTP_PROXY = $script:ProxyUri
             Write-ComponentStatus '시스템 프록시' '확인됨' $resolved.Authority
         }
     }
@@ -356,8 +375,16 @@ function Install-ElectronDependencies {
     Push-Location $ElectronDir
     try {
         # Contract equivalent: npm.cmd ci --include=dev --no-audit --no-fund
-        & $script:NpmExe ci --include=dev --no-audit --no-fund
-        if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE." }
+        # npm 출력을 로그에도 남기고, 실패하면 마지막 줄을 오류 메시지에 붙인다.
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $npmLines = @(& $script:NpmExe ci --include=dev --no-audit --no-fund 2>&1 | ForEach-Object { $line = "$_"; Write-Host $line; $line })
+        $npmExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($npmExit -ne 0) {
+            $tail = (($npmLines | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 12) -join "`r`n"
+            throw "npm ci failed with exit code $npmExit (Electron 설치 실패). npm 마지막 출력:`r`n$tail"
+        }
     } finally {
         Pop-Location
     }

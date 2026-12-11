@@ -173,11 +173,22 @@ try {
 
     Set-InstallStage '3/7 의존성 및 프로그램 파일 설치'
     $setup = Join-Path $PSScriptRoot 'setup.ps1'
-    $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Quote-Arg $setup),'-InstallRoot',(Quote-Arg $InstallRoot),'-KnoxRoot',(Quote-Arg $KnoxRoot))
+    $script:SetupLogPath = Join-Path $LogDir (Get-Date -Format 'setup-yyyyMMdd-HHmmss.log')
+    $setupErrorFile = Join-Path $LogDir 'setup-last-error.txt'
+    Remove-Item -LiteralPath $setupErrorFile -Force -ErrorAction SilentlyContinue
+    $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Quote-Arg $setup),'-InstallRoot',(Quote-Arg $InstallRoot),'-KnoxRoot',(Quote-Arg $KnoxRoot),'-LogFile',(Quote-Arg $script:SetupLogPath),'-ErrorFile',(Quote-Arg $setupErrorFile))
     if ($DataBackup) { $args += @('-DataBackup',(Quote-Arg $DataBackup)) }
     if ($SkipDeps) { $args += '-SkipDependencies' }
     $p = Start-Process powershell.exe -ArgumentList $args -Wait -PassThru -NoNewWindow
-    if ($p.ExitCode -ne 0) { throw "setup.ps1 실패(종료 코드 $($p.ExitCode))" }
+    if ($p.ExitCode -ne 0) {
+        $setupError = ''
+        if (Test-Path -LiteralPath $setupErrorFile) {
+            try { $setupError = ([IO.File]::ReadAllText($setupErrorFile)).Trim() } catch {}
+        }
+        if ($setupError.Length -gt 700) { $setupError = $setupError.Substring(0, 700) + ' …' }
+        if ($setupError) { throw "setup.ps1 실패(종료 코드 $($p.ExitCode)): $setupError" }
+        throw "setup.ps1 실패(종료 코드 $($p.ExitCode))"
+    }
     Resolve-PythonExecutable
     Write-Host '[설치 완료] 프로그램 파일, 자동 실행 작업, 바로가기, Electron'
 
@@ -236,7 +247,9 @@ if ($script:InstallSucceeded) {
     [void](Show-InstallerMessage $completeText 'Teams Record 설치 완료' ([System.Windows.Forms.MessageBoxButtons]::OK) ([System.Windows.Forms.MessageBoxIcon]::Information))
     $exitCode = 0
 } else {
-    $failureText = "Teams Record 설치에 실패했습니다.`r`n`r`n실패 단계: $script:FailedStage`r`n원인: $script:FailureMessage`r`n로그 경로: $LogPath`r`nKnox Teams: $script:KnoxRestartResult"
+    $setupLogLine = ''
+    if ($script:SetupLogPath -and (Test-Path -LiteralPath $script:SetupLogPath)) { $setupLogLine = "`r`n상세 로그: $script:SetupLogPath" }
+    $failureText = "Teams Record 설치에 실패했습니다.`r`n`r`n실패 단계: $script:FailedStage`r`n원인: $script:FailureMessage`r`n로그 경로: $LogPath$setupLogLine`r`nKnox Teams: $script:KnoxRestartResult"
     [void](Show-InstallerMessage $failureText 'Teams Record 설치 실패' ([System.Windows.Forms.MessageBoxButtons]::OK) ([System.Windows.Forms.MessageBoxIcon]::Error))
 }
 exit $exitCode
