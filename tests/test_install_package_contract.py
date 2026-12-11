@@ -84,3 +84,18 @@ def test_key_capture_is_nonfatal_and_capture_bat_deployed():
     assert "Name = 'capture-key.bat'" in setup and "Join-Path $WorkDir 'capture-key.bat'" in setup
     cap = (ROOT / "publish/capture-key.bat").read_text(encoding="utf-8-sig")
     assert "taskkill /IM KnoxTeams.exe /F" in cap  # avoid single-instance handoff
+
+
+def test_existing_key_skips_frida_and_capture():
+    """1.4.5: 키가 이미 있으면 frida 준비·캡처를 건너뛰고(재설치 보호), frida 는 stderr 로 중단되지 않는다."""
+    install = (ROOT / "publish/install.ps1").read_text(encoding="utf-8-sig")
+    # 4단계 맨 앞에서 무조건 Install-Frida 하던 줄이 사라지고, 키 없을 때만 try 안에서 호출
+    assert "if (-not $SkipDeps) { Install-Frida }\n    $key" not in install
+    i_key = install.index("elseif (Test-Path -LiteralPath $key) {")
+    i_else = install.index("else {\n        # 1.4.5: frida")
+    i_frida = install.index("if (-not $SkipDeps) { Install-Frida }")
+    assert i_key < i_else < i_frida   # Install-Frida 는 '키 없음' else 블록 안
+    # Install-Frida 가 stderr 를 삼키고 ErrorActionPreference 를 복원
+    assert "$ErrorActionPreference = 'Continue'" in install
+    assert "2>&1 | Out-Null" in install
+    assert "$ErrorActionPreference = $prevEap" in install

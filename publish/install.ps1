@@ -154,13 +154,22 @@ function Start-KnoxTeams {
 }
 function Install-Frida {
     Resolve-PythonExecutable
-    & $script:PythonExe -c 'import frida' 2>$null
-    if ($LASTEXITCODE -eq 0) { Write-Host '[건너뜀] frida: 이미 확인됨'; return }
-    Write-Host '[설치 중] frida: pip 설치'
-    & $script:PythonExe -m pip install frida
-    if ($LASTEXITCODE -ne 0) { throw "frida installation failed (exit $LASTEXITCODE)" }
-    & $script:PythonExe -c 'import frida'
-    if ($LASTEXITCODE -ne 0) { throw 'frida import verification failed' }
+    # 1.4.5: PowerShell 5.1 은 ErrorActionPreference=Stop 에서 네이티브 명령(python.exe)이 stderr 로
+    # 한 줄이라도 쓰면 종료 오류로 처리한다. frida import/pip 의 경고·Traceback 이 설치를 중단시키지
+    # 않도록 Continue 로 감싸고 종료 코드로만 판정한다.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:PythonExe -c 'import frida' 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Host '[건너뜀] frida: 이미 확인됨'; return }
+        Write-Host '[설치 중] frida: pip 설치'
+        & $script:PythonExe -m pip install frida 2>&1 | ForEach-Object { Write-Host "$_" }
+        if ($LASTEXITCODE -ne 0) { throw "frida installation failed (exit $LASTEXITCODE)" }
+        & $script:PythonExe -c 'import frida' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'frida import verification failed' }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     Write-Host '[설치 완료] frida'
 }
 
@@ -197,17 +206,27 @@ try {
 
     # Database key capture
     Set-InstallStage '4/7 데이터베이스 키 확인 및 캡처'
-    if (-not $SkipDeps) { Install-Frida }
     $key = Join-Path $WorkDir 'dbkey.secret'
     if ($SkipKeyCapture) { Write-Warning '옵션에 따라 키 캡처를 건너뜁니다.' }
-    elseif (Test-Path -LiteralPath $key) { Write-Host '[건너뜀] 기존 dbkey.secret을 보존합니다.' }
+    elseif (Test-Path -LiteralPath $key) {
+        # 1.4.5: 재설치 등으로 키가 이미 있으면 frida 준비도 키 캡처도 하지 않는다(불필요한 단계에서의 실패 차단).
+        Write-Host '[건너뜀] 기존 dbkey.secret을 보존합니다.'
+        $script:KeyReady = $true
+    }
     elseif (-not (Test-Path -LiteralPath $KnoxExe)) { Write-Warning 'Knox Teams 실행 파일이 없어 키 캡처를 건너뜁니다.' }
     else {
-        $env:KNOX_ROOT = $KnoxRoot
+        # 1.4.5: frida 준비·키 캡처는 모두 비치명. 어느 쪽이 실패해도 설치는 끝내고 로그인 후 재캡처를 안내한다.
         $captureBat = Join-Path $WorkDir 'capture-key.bat'
         if (-not (Test-Path -LiteralPath $captureBat)) { $captureBat = Join-Path $PSScriptRoot 'capture-key.bat' }
-        & $env:ComSpec /d /c "`"$captureBat`""
-        $capExit = $LASTEXITCODE
+        $capExit = -1
+        try {
+            if (-not $SkipDeps) { Install-Frida }
+            $env:KNOX_ROOT = $KnoxRoot
+            & $env:ComSpec /d /c "`"$captureBat`""
+            $capExit = $LASTEXITCODE
+        } catch {
+            Write-Warning "키 준비 중 오류(비치명): $($_.Exception.Message)"
+        }
         if (Test-Path -LiteralPath $key) {
             Write-OK 'dbkey.secret captured'
             $script:KeyReady = $true
