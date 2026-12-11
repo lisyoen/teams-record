@@ -71,3 +71,16 @@ def test_installer_always_installs_viewer_and_cli_without_question():
                      "lite/teams-record-lite.bat", "lite/uninstall.bat", "lite/README.md", "lite/AGENT.md",
                      "lite/setup/lite-uninstall.ps1"):
         assert required in names
+
+
+def test_key_capture_is_nonfatal_and_capture_bat_deployed():
+    """1.4.4: 키 캡처 실패가 설치를 중단하지 않고, capture-key.bat 이 WorkDir 에 배포된다."""
+    install = (ROOT / "publish/install.ps1").read_text(encoding="utf-8-sig")
+    assert "throw 'database key capture failed'" not in install
+    assert "$script:KeyReady" in install and "$script:KeyPending" in install
+    assert "if ($script:KeyReady) {" in install  # first refresh only when key is ready
+    assert "key_spawn.log" in install            # surface the real reason
+    setup = (ROOT / "publish/setup.ps1").read_text(encoding="utf-8-sig")
+    assert "Name = 'capture-key.bat'" in setup and "Join-Path $WorkDir 'capture-key.bat'" in setup
+    cap = (ROOT / "publish/capture-key.bat").read_text(encoding="utf-8-sig")
+    assert "taskkill /IM KnoxTeams.exe /F" in cap  # avoid single-instance handoff

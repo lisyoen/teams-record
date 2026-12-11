@@ -17,6 +17,8 @@ $script:FailureMessage = ''
 $script:KnoxRestartResult = '재실행하지 않음'
 $script:PythonExe = $null
 $script:ProxyUri = $null
+$script:KeyReady = $false
+$script:KeyPending = '' 
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -202,16 +204,34 @@ try {
     elseif (-not (Test-Path -LiteralPath $KnoxExe)) { Write-Warning 'Knox Teams 실행 파일이 없어 키 캡처를 건너뜁니다.' }
     else {
         $env:KNOX_ROOT = $KnoxRoot
-        & $env:ComSpec /d /c "`"$(Join-Path $PSScriptRoot 'capture-key.bat')`""
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $key)) { throw 'database key capture failed' }
-        Write-OK 'dbkey.secret captured'
-        Get-Process -Name KnoxTeams -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $captureBat = Join-Path $WorkDir 'capture-key.bat'
+        if (-not (Test-Path -LiteralPath $captureBat)) { $captureBat = Join-Path $PSScriptRoot 'capture-key.bat' }
+        & $env:ComSpec /d /c "`"$captureBat`""
+        $capExit = $LASTEXITCODE
+        if (Test-Path -LiteralPath $key) {
+            Write-OK 'dbkey.secret captured'
+            $script:KeyReady = $true
+            Get-Process -Name KnoxTeams -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        } else {
+            # 1.4.4: 키 캡처는 Knox Teams 로그인이 필요한 대화형 단계다. 실패해도 설치 전체를 중단하지 않고
+            # 뷰어 설치를 끝낸 뒤, 로그인 후 키 캡처를 안내한다(원인은 key_spawn.log 로 확인).
+            $spawnLog = Join-Path $WorkDir 'key_spawn.log'
+            if (Test-Path -LiteralPath $spawnLog) {
+                try { Write-Host ("key_spawn.log 마지막 줄:`r`n" + ((Get-Content -LiteralPath $spawnLog -Tail 8) -join "`r`n")) } catch {}
+            }
+            $script:KeyPending = $captureBat
+            Write-Warning "DB 키를 아직 캡처하지 못했습니다(캡처 종료 코드 $capExit). Knox Teams 로그인 후 키를 캡처해야 대화가 보입니다."
+        }
     }
 
     Set-InstallStage '5/7 첫 대화 내용 갱신'
-    & $env:ComSpec /d /c "`"$(Join-Path $InstallRoot 'viewer\refresh_archive.bat')`""
-    if ($LASTEXITCODE -ne 0) { throw "first refresh failed with exit code $LASTEXITCODE" }
-    Write-OK '첫 대화 내용 갱신 완료'
+    if ($script:KeyReady) {
+        & $env:ComSpec /d /c "`"$(Join-Path $InstallRoot 'viewer\refresh_archive.bat')`""
+        if ($LASTEXITCODE -ne 0) { throw "first refresh failed with exit code $LASTEXITCODE" }
+        Write-OK '첫 대화 내용 갱신 완료'
+    } else {
+        Write-Host '[건너뜀] 키가 없어 첫 대화 갱신을 건너뜁니다. 키 캡처 후 뷰어를 열면 갱신됩니다.'
+    }
 
     Set-InstallStage '6/7 Teams Viewer 실행 및 버전 확인'
     & $env:ComSpec /d /c "`"$(Join-Path $InstallRoot 'electron\teams-viewer-electron.bat')`""
@@ -244,7 +264,11 @@ $exitCode = 1
 if ($script:InstallSucceeded) {
     $packageVersion = (Get-Content -LiteralPath (Join-Path $RepoRoot 'VERSION') -Raw).Trim()
     Write-Host '[설치 완료] Teams Record 설치가 완료되었습니다.' -ForegroundColor Green
-    $completeText = "Teams Record 설치가 완료되었습니다.`r`n`r`n바탕화면의 [Teams Viewer] 바로가기로 실행할 수 있습니다.`r`n`r`n이후에는 로그인할 때마다 대화 내용이 자동으로 갱신되고, 새 버전이 나오면 뷰어에서 자동으로 알려 주며 업데이트 버튼으로 바로 갱신됩니다.`r`n`r`n설치 버전: $packageVersion"
+    $completeText = "Teams Record 설치가 완료되었습니다.`r`n`r`n바탕화면의 [Teams Viewer] 바로가기로 실행할 수 있습니다."
+    if ($script:KeyPending) {
+        $completeText += "`r`n`r`n[중요] 대화 내용을 읽기 위한 키가 아직 준비되지 않았습니다.`r`nKnox Teams 에 로그인한 뒤 아래 파일을 한 번 더블클릭해 주세요(Knox Teams 가 잠시 다시 시작됩니다):`r`n$script:KeyPending`r`n그 다음 바탕화면 [Teams Viewer] 를 열면 대화가 채워집니다."
+    }
+    $completeText += "`r`n`r`n이후에는 로그인할 때마다 대화 내용이 자동으로 갱신되고, 새 버전이 나오면 뷰어에서 자동으로 알려 주며 업데이트 버튼으로 바로 갱신됩니다.`r`n`r`n설치 버전: $packageVersion"
     [void](Show-InstallerMessage $completeText 'Teams Record 설치 완료' ([System.Windows.Forms.MessageBoxButtons]::OK) ([System.Windows.Forms.MessageBoxIcon]::Information))
     $exitCode = 0
 } else {

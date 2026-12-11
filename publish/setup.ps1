@@ -136,6 +136,10 @@ function Get-RequiredSources {
             Destination = Join-Path $WorkDir $name
         }
     }
+    # 1.4.4: deploy capture-key.bat to WorkDir so the key can be re-captured after install without the download folder.
+    $items += [pscustomobject]@{
+        Group = 'work'; Name = 'capture-key.bat'; Source = Join-Path $PSScriptRoot 'capture-key.bat'; Destination = Join-Path $WorkDir 'capture-key.bat'
+    }
     # 1.3.9: bundle a 32-bit node.exe so decrypt runs without KnoxTeams.exe (ELECTRON_RUN_AS_NODE blocked on Knox 2.1.96.6+).
     foreach ($name in @('node\node.exe', 'node\NODE-VERSION.txt')) {
         $items += [pscustomobject]@{
