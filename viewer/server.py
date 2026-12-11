@@ -510,14 +510,16 @@ def _dn(uid, data1=None):
     return name or sid
 
 
-def _room_title(row, cons):
+def _room_title(row, cons, me=None):
+    if me is None:
+        me = MY_ID
     title = (row.get('t') or row.get('Title') or '').strip()
     rid = str(row.get('i') or row.get('ChatroomID') or row.get('ChatroomId') or '')
     if title:
         return title
     names = []
     for i in re.findall(r'\d{12,}', row.get('pi') or row.get('ParticipantInfos') or ''):
-        if MY_ID is None or i != MY_ID:
+        if me is None or i != me:
             n = cons.get(i, {}).get('LocalName')
             if n and n not in names:
                 names.append(n)
@@ -618,6 +620,65 @@ def parse_system4(content, sender):
     return '\n'.join(lines), None
 
 
+_KM_MY_CACHE = {'key': None, 'id': None}
+
+
+def _participant_ids(pi):
+    """ParticipantInfos([[uid, {...}], ...]) -> uid 목록."""
+    try:
+        data = json.loads(pi) if pi else []
+        ids = [str(x[0]) for x in data if isinstance(x, (list, tuple)) and x]
+        if ids:
+            return ids
+    except Exception:
+        pass
+    return re.findall(r'\d{12,}', pi or '')
+
+
+def detect_km_my_id():
+    """1:1 대화 탭에서 쓰는 본인 ID.
+
+    설정값(TEAMS_RECORD_MY_ID / my_id.txt)이 있으면 그대로 쓰고, 없으면
+    아카이브에서 추정한다: 본인은 모든 대화방의 참가자이므로 대화방 참가자
+    목록에 가장 많이 나오는 ID 가 본인이다. 대화방이 적어 가릴 수 없으면
+    '내가 단 반응'(isMine, 반응자 1명) 기록으로 정한다. 못 정하면 None.
+    """
+    if MY_ID is not None:
+        return MY_ID
+    try:
+        key = (DB, os.path.getmtime(DB))
+    except OSError:
+        key = (DB, None)
+    if _KM_MY_CACHE['key'] == key:
+        return _KM_MY_CACHE['id']
+    found = None
+    try:
+        counts = {}
+        for r in q('SELECT ParticipantInfos pi FROM TB_Chatroom'):
+            ids = set(_participant_ids(r.get('pi')))
+            if len(ids) < 2:
+                continue
+            for i in ids:
+                counts[i] = counts.get(i, 0) + 1
+        ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+        if ranked and ranked[0][1] >= 2 and (len(ranked) == 1 or ranked[0][1] > ranked[1][1]):
+            found = ranked[0][0]
+        if found is None:
+            votes = {}
+            for r in q("SELECT ReactionInfo ri FROM TB_KmMessage "
+                       "WHERE ReactionInfo LIKE '%isMine%' LIMIT 2000"):
+                for e in parse_reactions(r.get('ri')):
+                    if e['m'] and len(e['u']) == 1:
+                        votes[e['u'][0]] = votes.get(e['u'][0], 0) + 1
+            if votes:
+                found = max(votes.items(), key=lambda kv: kv[1])[0]
+    except Exception:
+        found = None
+    _KM_MY_CACHE['key'] = key
+    _KM_MY_CACHE['id'] = found
+    return found
+
+
 def load_room_horizons(cid):
     """For a chatroom, return (ends, others):
     ends   = {participant_uid: consumption_horizon_end_epoch_ms}
@@ -625,6 +686,7 @@ def load_room_horizons(cid):
     ParticipantInfos JSON shape: [[uid, {"start":..,"end":..}], ...].
     """
     ends, others = {}, []
+    me = detect_km_my_id()
     try:
         row = q('SELECT ParticipantInfos pi FROM TB_Chatroom WHERE ChatroomID=?', (cid,))
         pi = json.loads(row[0]['pi']) if row and row[0].get('pi') else []
@@ -632,13 +694,15 @@ def load_room_horizons(cid):
             uid = str(uid)
             e = info.get('end') if isinstance(info, dict) else None
             ends[uid] = e
-            if MY_ID is None or uid != MY_ID:
+            if me is None or uid != me:
                 others.append(uid)
     except Exception:
         return {}, []
     return ends, others
 
-def norm(r, kind, ends=None, others=None):
+def norm(r, kind, ends=None, others=None, me=None):
+    if me is None:
+        me = MY_ID
     mid = r.get('MessageId')
     parent = r.get('ParentMsgId') if kind == 'kt' else parse_reply_parent(r.get('Content'))
     m = {'id': mid, 'mid': mid, 'parent': str(parent) if parent not in (None, '') else None,
@@ -648,7 +712,7 @@ def norm(r, kind, ends=None, others=None):
          'sys': None, 'label': None, 'media': None}
     # read receipts: for my own messages in 1:1/group rooms, count participants
     # (excluding me) whose consumption horizon (end) has passed this SentTime.
-    if (MY_ID is not None and others and str(r.get('Sender') or '') == MY_ID
+    if (me is not None and others and str(r.get('Sender') or '') == me
             and r.get('SentTime') is not None):
         st = r.get('SentTime')
         rd = sum(1 for u in others if ends.get(u) is not None and ends[u] >= st)
@@ -689,11 +753,12 @@ def api_bootstrap():
         byws.setdefault(c['w'], []).append(c)
     rooms = q('SELECT ChatroomID i,Title t,ParticipantInfos pi,LastMsgBody lb,LastMsgTime lt '
               'FROM TB_Chatroom ORDER BY COALESCE(LastMsgTime,0) DESC')
+    my_km = detect_km_my_id()
     for r in rooms:
-        r['t'] = _room_title(r, cons)
+        r['t'] = _room_title(r, cons, my_km)
         r['lb'] = clean(r.get('lb'))[:60]
         r.pop('pi', None)
-    return {'my': MY_ID, 'ws': ws, 'channels': byws, 'rooms': rooms, 'contacts': cons}
+    return {'my': MY_ID, 'my_km': my_km, 'ws': ws, 'channels': byws, 'rooms': rooms, 'contacts': cons}
 
 def api_search(term):
     term = (term or '').strip()
@@ -752,7 +817,8 @@ def api_messages(kind, cid):
                  'DeleteRequesterId,ReactionInfo,FileName FROM TB_KmMessage '
                  'WHERE ChatroomId=? ORDER BY SentTime', (cid,))
         ends, others = load_room_horizons(cid)
-        return thread_messages([norm(r, kind, ends, others) for r in rows])
+        me = detect_km_my_id()
+        return thread_messages([norm(r, kind, ends, others, me) for r in rows])
     return thread_messages([norm(r, kind) for r in rows])
 
 def read_thumb(fid):
@@ -855,6 +921,17 @@ main{flex:1;display:flex;min-height:0}
 .bubble.me{background:#d3e9ff;border-color:#bcd8f5}
 .mrow.hit .bubble,.mrow.hit .mediacard,.mrow.hit .imgcard .thumb,.mrow.hit .imgcard .thumbimg{box-shadow:0 0 0 3px #ffe28a;background:#fff7d0}
 .mtime{font-size:11px;color:#9aa5b0;flex:none;padding-bottom:2px}
+#msgBody.km{background:#f5f5f5;padding:14px 20px}
+#msgBody.km .mrow{margin:5px 0}
+#msgBody.km .av{width:36px;height:36px;margin-right:10px;margin-top:2px}
+#msgBody.km .sname{margin:2px 0 5px;color:#7b8087;font-size:12px}
+#msgBody.km .sname .sn{font-size:13px;font-weight:700;color:#1f2329;margin-right:5px}
+#msgBody.km .bubble{border-radius:14px;padding:9px 14px;font-size:15px;color:#111;border-color:#d9dce1}
+#msgBody.km .bubble.me{background:#d5e3fa;border-color:#d5e3fa}
+#msgBody.km .mrow.mine .mediacard{background:#d5e3fa;border-color:#d5e3fa}
+#msgBody.km .rdbadge,#msgBody.km .rdbadge.allread{color:#8a8f98}
+#msgBody.km .mtime{color:#7b8087}
+.autoref{border:1px solid #cdd6e4;background:#fff;color:#56657a;border-radius:6px;padding:6px 6px;font-size:13px;cursor:pointer}
 .reacts{display:flex;gap:4px;margin:3px 2px 2px;flex-wrap:wrap}
 .reacts.r{justify-content:flex-end}
 .chip{background:#fff;border:1px solid #dfe3e8;border-radius:12px;padding:1px 8px;font-size:12px;cursor:pointer;user-select:none}
@@ -882,7 +959,7 @@ main{flex:1;display:flex;min-height:0}
 .empty{color:#99a;text-align:center;margin-top:40px;font-size:13px}
 </style></head><body>
 <header><h1>Teams Record Viewer</h1>
-<nav><button id="tabKt" class="on">워크스페이스-채널</button><button id="tabKm">1:1 대화</button></nav><div class="searchbar"><input id="searchQ" placeholder="대화 검색" autocomplete="off"><button id="btnSearch" title="검색">⌕</button></div><span id="rstat" class="rstat"></span><button id="btnRefresh" class="refbtn" title="라이브 DB를 스냅샷·복호화해 누적 아카이브에 최신 내용을 append합니다">↻ 새로고침</button><div class="versionbar"><span id="updstat"></span><a id="verbadge">v__LOCAL_VERSION__</a><button id="updbtn" hidden>업데이트</button></div>
+<nav><button id="tabKt" class="on">워크스페이스-채널</button><button id="tabKm">1:1 대화</button></nav><div class="searchbar"><input id="searchQ" placeholder="대화 검색" autocomplete="off"><button id="btnSearch" title="검색">⌕</button></div><span id="rstat" class="rstat"></span><button id="btnRefresh" class="refbtn" title="라이브 DB를 스냅샷·복호화해 누적 아카이브에 최신 내용을 append합니다">↻ 새로고침</button><select id="autoRef" class="autoref" title="선택한 간격마다 자동으로 새로고침합니다"><option value="0">자동 갱신: 없음</option><option value="1">자동 갱신: 1분</option><option value="5">자동 갱신: 5분</option><option value="10">자동 갱신: 10분</option><option value="30">자동 갱신: 30분</option><option value="60">자동 갱신: 60분</option></select><div class="versionbar"><span id="updstat"></span><a id="verbadge">v__LOCAL_VERSION__</a><button id="updbtn" hidden>업데이트</button></div>
 </header>
 <main><aside id="list"></aside>
 <section id="msgs"><div id="msgHead"><span id="msgTitle"></span><button id="btnDlMd" class="refbtn" title="현재 대화를 Markdown 으로 저장" hidden>⬇ 다운로드</button></div><div id="msgBody"><div class="empty">좌측에서 채널 또는 대화를 선택하세요</div></div></section>
@@ -891,7 +968,7 @@ main{flex:1;display:flex;min-height:0}
 <div id="remenu" class="remenu" hidden></div>
 <div id="lightbox" hidden><span class="lbclose" title="닫기 (ESC)">&times;</span><img id="lbimg" src="" alt=""></div>
 <script>
-let B=null,MY='',selEl=null,CUR=null,SEARCH=null;
+let B=null,MY='',MYKM='',selEl=null,CUR=null,SEARCH=null;
 const $=s=>document.querySelector(s);
 const EMOJI={1:'\\uD83D\\uDC4D',2:'\\u2764\\uFE0F',3:'\\uD83D\\uDE04',4:'\\uD83D\\uDE2E',5:'\\uD83D\\uDE22',6:'\\uD83D\\uDE4F',7:'\\u2705',8:'\\uD83D\\uDC4F'};
 function div(c){const d=document.createElement('div');d.className=c;return d;}
@@ -1095,15 +1172,18 @@ function bubbleWrap(m,next,mine){
 }
 function renderMsgs(ms){
   const box=$('#msgBody');box.innerHTML='';
-  if(!ms.length){box.appendChild(divT('empty','메시지 없음'));return;}
+  if(!ms.length){box.classList.remove('km');box.appendChild(divT('empty','메시지 없음'));return;}
   const ordered=ms;
+  const isKm=!!(CUR&&CUR.kind==='km');
+  const me=isKm?MYKM:MY;
+  box.classList.toggle('km',isKm);
   let prevDate='',prevSender=null,prevDepth=-1;
   for(let i=0;i<ordered.length;i++){
     const m=ordered[i];
     const d=m.t?fmtD(m.t):'';
     if(m._thread_depth===0&&d&&d!==prevDate){box.appendChild(divT('dsep',d));prevDate=d;prevSender=null;prevDepth=-1;}
     if(m.sys){box.appendChild(divT('sysline',m.sys));prevSender=null;continue;}
-    const mine=m.s===MY;
+    const mine=!!me&&m.s===me;
     const row=div('mrow'+(mine?' mine':'')+(m._thread_depth?' reply':'')+(m._reply_orphan?' orphan':''));
     row.dataset.mid=m.mid;
     if(!mine){
@@ -1112,7 +1192,17 @@ function renderMsgs(ms){
       av.textContent=showHead?(nm(m.s)||'?').slice(0,1):'';
       row.appendChild(av);
       const col=div('mcol');
-      if(showHead){const s=sub(m.s);col.appendChild(divT('sname',nm(m.s)+(s?' \\u00B7 '+s:'')));}
+      if(showHead){
+        const s=sub(m.s);
+        if(isKm){
+          const h=div('sname');
+          const a=document.createElement('span');a.className='sn';a.textContent=nm(m.s);h.appendChild(a);
+          if(s){const o=document.createElement('span');o.className='so';o.textContent=s;h.appendChild(o);}
+          col.appendChild(h);
+        }else{
+          col.appendChild(divT('sname',nm(m.s)+(s?' \\u00B7 '+s:'')));
+        }
+      }
       col.appendChild(bubbleWrap(m,ordered[i+1],false));
       row.appendChild(col);
     }else{
@@ -1242,21 +1332,46 @@ function setTab(k){
 $('#tabKt').onclick=()=>setTab('kt');
 $('#tabKm').onclick=()=>setTab('km');
 let CURTAB='kt';
-async function doRefresh(){
+async function reloadOpenConv(){
+  if(!CUR)return;
+  const cur=CUR,box=$('#msgBody');
+  const atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<40,top=box.scrollTop;
+  try{
+    const ms=await (await fetch('/api/messages?kind='+cur.kind+'&id='+encodeURIComponent(cur.id))).json();
+    if(CUR!==cur)return;
+    CUR={kind:cur.kind,id:cur.id,title:cur.title,ms:ms};
+    renderMsgs(ms);
+    if(!atBottom)box.scrollTop=top;
+  }catch(e){}
+}
+async function doRefresh(auto){
   const btn=$('#btnRefresh'),st=$('#rstat');
-  btn.disabled=true;st.textContent='갱신 중… (복호화·병합, 수십초 소요)';
+  if(btn.disabled)return;
+  btn.disabled=true;st.textContent=(auto===true?'자동 ':'')+'갱신 중… (복호화·병합, 수십초 소요)';
   try{
     const r=await fetch('/api/refresh',{method:'POST'});
     const j=await r.json();
     if(j.ok){
-      B=await (await fetch('/api/bootstrap')).json();MY=B.my;
-      if(CURTAB==='kt')renderKt();else renderKm();
-      st.textContent='갱신 완료 '+(j.at||'');
+      B=await (await fetch('/api/bootstrap')).json();MY=B.my;MYKM=B.my_km||B.my;
+      if(!SEARCH){if(CURTAB==='kt')renderKt();else renderKm();}
+      await reloadOpenConv();
+      st.textContent=(auto===true?'자동 ':'')+'갱신 완료 '+(j.at||'');
     }else{st.textContent='실패: '+(j.error||'unknown');}
   }catch(e){st.textContent='오류: '+e;}
   btn.disabled=false;
   setTimeout(()=>{if(!btn.disabled)st.textContent='';},8000);
 }
+let autoRefTimer=null;
+const AUTOREF_KEY='teamsRecord.autoRefreshMin',AUTOREF_OK=[0,1,5,10,30,60];
+function setAutoRefresh(min,save){
+  min=AUTOREF_OK.indexOf(Number(min))>=0?Number(min):0;
+  if(autoRefTimer){clearInterval(autoRefTimer);autoRefTimer=null;}
+  if(min>0)autoRefTimer=setInterval(()=>doRefresh(true),min*60000);
+  $('#autoRef').value=String(min);
+  if(save){try{localStorage.setItem(AUTOREF_KEY,String(min));}catch(e){}}
+}
+$('#autoRef').onchange=e=>setAutoRefresh(e.target.value,true);
+(function(){let v=0;try{v=localStorage.getItem(AUTOREF_KEY)||0;}catch(e){}setAutoRefresh(v,false);})();
 let lastUpdateCheck=0;
 async function checkUpdate(){
   lastUpdateCheck=Date.now();
@@ -1315,7 +1430,7 @@ $('#searchQ').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch();});
 $('#searchQ').addEventListener('input',e=>{if(!e.target.value.trim()&&SEARCH){SEARCH=null;if(CURTAB==='kt')renderKt();else renderKm();}});
 $('#btnRefresh').onclick=doRefresh;
 $('#updbtn').onclick=doUpdate;
-(async()=>{checkUpdate();B=await (await fetch('/api/bootstrap')).json();MY=B.my;renderKt();})();
+(async()=>{checkUpdate();B=await (await fetch('/api/bootstrap')).json();MY=B.my;MYKM=B.my_km||B.my;renderKt();})();
 </script></body></html>'''
 
 PAGE = PAGE.replace('__LOCAL_VERSION__', LOCAL_VERSION)
