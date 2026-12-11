@@ -389,7 +389,28 @@ function Install-ElectronDependencies {
         Pop-Location
     }
     if (-not (Test-Path -LiteralPath $ElectronExe -PathType Leaf)) {
-        throw "Electron executable was not installed: $ElectronExe"
+        # 1.4.2: 새 npm(Node 26+)은 승인하지 않은 설치 후 스크립트(allowScripts)를 건너뛴다.
+        # Electron 실행 파일은 electron 패키지의 postinstall(install.js)이 내려받으므로 직접 실행한다.
+        $electronInstallJs = Join-Path $ElectronDir 'node_modules\electron\install.js'
+        if (-not (Test-Path -LiteralPath $electronInstallJs -PathType Leaf)) {
+            throw "Electron package install script is missing: $electronInstallJs"
+        }
+        if (-not $script:NodeExe) { Resolve-DependencyExecutables }
+        Write-ComponentStatus 'Electron' '설치 중' 'npm 이 설치 스크립트를 건너뛰어 install.js 를 직접 실행합니다'
+        Push-Location (Split-Path -Parent $electronInstallJs)
+        try {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $installLines = @(& $script:NodeExe $electronInstallJs 2>&1 | ForEach-Object { $line = "$_"; Write-Host $line; $line })
+            $installExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+        } finally {
+            Pop-Location
+        }
+        if ($installExit -ne 0 -or -not (Test-Path -LiteralPath $ElectronExe -PathType Leaf)) {
+            $tail = (($installLines | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 12) -join "`r`n"
+            throw "Electron executable was not installed: $ElectronExe (install.js 종료 코드 $installExit). 마지막 출력:`r`n$tail"
+        }
     }
     Write-ComponentStatus 'Electron' '설치 완료' $ElectronExe
     Add-Summary "Electron npm 의존성 설치 및 확인 완료"

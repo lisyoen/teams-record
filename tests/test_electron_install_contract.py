@@ -48,3 +48,10 @@ def test_install_zip_is_whitelisted_and_rejects_sensitive_entries():
     assert "Test-SqliteHeader" in PACK
     assert "git -C $RepoRoot ls-files" in PACK
     assert "Copy-WhiteListedFile" in PACK
+
+
+def test_electron_install_js_fallback_when_npm_skips_install_scripts():
+    """1.4.2: npm(Node 26+) allowScripts 가 electron postinstall 을 건너뛰어도 install.js 를 직접 실행한다."""
+    assert "node_modules\\electron\\install.js" in SETUP
+    assert "& $script:NodeExe $electronInstallJs" in SETUP
+    assert SETUP.index("npm ci failed") < SETUP.index("$electronInstallJs")
