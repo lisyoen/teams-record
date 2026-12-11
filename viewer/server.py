@@ -821,6 +821,132 @@ def api_messages(kind, cid):
         return thread_messages([norm(r, kind, ends, others, me) for r in rows])
     return thread_messages([norm(r, kind) for r in rows])
 
+def _knox_prd():
+    appdata = os.environ.get('APPDATA')
+    return os.path.join(appdata, 'KnoxTeams', 'prd') if appdata else ''
+
+
+def _work_dir():
+    up = os.environ.get('USERPROFILE')
+    return os.path.join(up, 'teams-record-work') if up else ''
+
+
+def collect_paths():
+    """Teams Record 가 접근하는 폴더/파일 목록(동작 구조 설명용)."""
+    work = _work_dir()
+    prd = _knox_prd()
+    items = [
+        {'label': 'Knox Teams 라이브 데이터', 'path': prd, 'kind': 'folder',
+         'desc': 'Knox Teams 가 대화를 저장하는 암호화 DB 폴더. 여기 DB 를 읽기 전용으로 복사해 복호화합니다.'},
+        {'label': 'Knox Teams 썸네일 캐시', 'path': (os.path.join(prd, 'thumbs') if prd else ''), 'kind': 'folder',
+         'desc': 'Knox 이미지 미리보기 원본. 뷰어가 이미지 썸네일을 여기서 가져옵니다.'},
+        {'label': '누적 대화 아카이브(DB)', 'path': _ARCHIVE, 'kind': 'file',
+         'desc': '복호화한 대화를 계속 모아 두는 뷰어 전용 DB. 화면은 이 파일을 읽어 보여 줍니다.'},
+        {'label': '뷰어 썸네일 보관', 'path': THUMBS_DIR, 'kind': 'folder',
+         'desc': '뷰어가 모아 둔 이미지 썸네일.'},
+        {'label': 'Teams Record 설치 폴더', 'path': _ROOT, 'kind': 'folder',
+         'desc': '뷰어·Electron 등 프로그램 파일이 설치된 폴더.'},
+        {'label': '작업·키 폴더', 'path': work, 'kind': 'folder',
+         'desc': 'DB 키(dbkey.secret), 복호화 작업 파일, 키 캡처 스크립트가 있는 폴더.'},
+        {'label': 'DB 키 파일', 'path': (os.path.join(work, 'dbkey.secret') if work else ''), 'kind': 'file',
+         'desc': 'Knox 로그인에서 캡처한 복호화 키. 이 키로만 Knox DB 를 열 수 있습니다.'},
+        {'label': '로그 폴더', 'path': (os.path.join(work, 'logs') if work else ''), 'kind': 'folder',
+         'desc': '설치·갱신 로그 파일.'},
+    ]
+    out = []
+    for it in items:
+        if not it['path']:
+            continue
+        it['exists'] = os.path.exists(it['path'])
+        out.append(it)
+    return {'db': DB, 'items': out}
+
+
+def _norm_path(pth):
+    try:
+        return os.path.normcase(os.path.normpath(os.path.abspath(pth)))
+    except Exception:
+        return ''
+
+
+def open_path(pth):
+    """화이트리스트(collect_paths)에 있는 경로만 파일 탐색기로 연다."""
+    if os.name != 'nt':
+        return False, '폴더 열기는 Windows 에서만 됩니다.'
+    allowed = {_norm_path(it['path']) for it in collect_paths()['items']}
+    if not pth or _norm_path(pth) not in allowed:
+        return False, '허용되지 않은 경로입니다.'
+    if not os.path.exists(pth):
+        return False, '경로가 아직 없습니다.'
+    target = pth if os.path.isdir(pth) else os.path.dirname(pth)
+    try:
+        subprocess.Popen(['explorer', target])
+        return True, ''
+    except Exception as e:
+        return False, str(e)
+
+
+def api_stats():
+    def rows(sql):
+        try:
+            return q(sql)
+        except Exception:
+            return []
+
+    def one(sql, key, default=0):
+        r = rows(sql)
+        return r[0][key] if r and r[0].get(key) is not None else default
+
+    cons = load_contacts()
+    ch_titles = _channel_title_map()
+    me = detect_km_my_id()
+    room_title = {}
+    for r in rows('SELECT ChatroomID i, Title t, ParticipantInfos pi FROM TB_Chatroom'):
+        room_title[r['i']] = _room_title({'i': r['i'], 't': r.get('t'), 'pi': r.get('pi')}, cons, me)
+
+    def talker_name(uid):
+        return (cons.get(str(uid), {}) or {}).get('LocalName') or str(uid)
+
+    top_ch = [{'name': ch_titles.get(r['i']) or ('(채널 ' + str(r['i'])[:8] + ')'), 'count': r['c']}
+              for r in rows('SELECT ChannelID i, COUNT(*) c FROM TB_KtMessage GROUP BY ChannelID ORDER BY c DESC LIMIT 15')]
+    top_room = [{'name': room_title.get(r['i']) or ('(방 ' + str(r['i'])[:8] + ')'), 'count': r['c']}
+                for r in rows('SELECT ChatroomId i, COUNT(*) c FROM TB_KmMessage GROUP BY ChatroomId ORDER BY c DESC LIMIT 15')]
+
+    talk = {}
+    for tbl in ('TB_KtMessage', 'TB_KmMessage'):
+        for r in rows('SELECT Sender s, COUNT(*) c FROM %s WHERE Sender IS NOT NULL AND length(Sender)>0 GROUP BY Sender' % tbl):
+            talk[str(r['s'])] = talk.get(str(r['s']), 0) + r['c']
+    top_talk = [{'name': talker_name(s), 'count': c}
+                for s, c in sorted(talk.items(), key=lambda kv: -kv[1])[:20]]
+
+    tmap = {0: '텍스트', 4: '시스템 알림', 13: '파일·이미지'}
+    types = {}
+    for tbl in ('TB_KtMessage', 'TB_KmMessage'):
+        for r in rows('SELECT MessageType t, COUNT(*) c FROM %s GROUP BY MessageType' % tbl):
+            t = r['t'] if r['t'] is not None else 0
+            label = tmap.get(t, '기타(유형 ' + str(t) + ')')
+            types[label] = types.get(label, 0) + r['c']
+    type_list = [{'name': k, 'count': v} for k, v in sorted(types.items(), key=lambda kv: -kv[1])]
+
+    firsts = [x for x in (one('SELECT MIN(SentTime) t FROM TB_KtMessage', 't', None),
+                          one('SELECT MIN(SentTime) t FROM TB_KmMessage', 't', None)) if x]
+    lasts = [x for x in (one('SELECT MAX(SentTime) t FROM TB_KtMessage', 't', None),
+                         one('SELECT MAX(SentTime) t FROM TB_KmMessage', 't', None)) if x]
+    return {
+        'summary': {
+            'channels': one('SELECT COUNT(*) c FROM TB_Channel', 'c'),
+            'rooms': one('SELECT COUNT(*) c FROM TB_Chatroom', 'c'),
+            'contacts': len(cons),
+            'kt_total': one('SELECT COUNT(*) c FROM TB_KtMessage', 'c'),
+            'km_total': one('SELECT COUNT(*) c FROM TB_KmMessage', 'c'),
+            'first': min(firsts) if firsts else None,
+            'last': max(lasts) if lasts else None,
+        },
+        'top_channels': top_ch, 'top_rooms': top_room,
+        'top_talkers': top_talk, 'types': type_list,
+    }
+
+
 def read_thumb(fid):
     """Return (bytes, content_type) for a locally-cached thumbnail, or (None, None)."""
     if not fid or not re.match(r'^[0-9A-Za-z_-]{1,64}$', fid):
@@ -950,6 +1076,38 @@ main{flex:1;display:flex;min-height:0}
 #lightbox{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;cursor:zoom-out}
 #lightbox[hidden]{display:none}
 #lightbox img{width:94vw;height:92vh;object-fit:contain;cursor:default;filter:drop-shadow(0 8px 40px rgba(0,0,0,.5))}
+#settings{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}
+#settings[hidden]{display:none}
+.setbox{background:#fff;width:720px;max-width:94vw;max-height:88vh;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 50px rgba(0,0,0,.35)}
+.sethead{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid #e6e9ee;font-weight:700;font-size:15px}
+.setclose{cursor:pointer;font-size:24px;line-height:1;color:#8a94a3}
+.setclose:hover{color:#444}
+.settabs{display:flex;gap:4px;padding:8px 14px 0;border-bottom:1px solid #e6e9ee}
+.settabs button{border:0;background:none;padding:8px 14px;font-size:14px;cursor:pointer;color:#7a8696;border-bottom:2px solid transparent}
+.settabs button.seton{color:#1a73e8;border-bottom-color:#1a73e8;font-weight:700}
+.setpane{padding:16px 18px;overflow-y:auto}
+.setintro{font-size:13px;color:#56657a;line-height:1.6;margin:0 0 14px;background:#f5f8fe;border:1px solid #e1ebfb;border-radius:8px;padding:10px 12px}
+.pathrow{border:1px solid #e6e9ee;border-radius:9px;padding:10px 12px;margin-bottom:9px}
+.pathrow .pl{font-size:13px;font-weight:700;color:#27364a;display:flex;align-items:center;gap:7px}
+.pathrow .pmiss{font-size:11px;font-weight:600;color:#b3261e;background:#fde8e6;border-radius:4px;padding:1px 6px}
+.pathrow .pd{font-size:12px;color:#6b7686;margin:3px 0 7px;line-height:1.5}
+.pathrow .prow2{display:flex;align-items:center;gap:8px}
+.pathrow code{flex:1;min-width:0;font-size:12px;background:#f4f6f9;border-radius:5px;padding:5px 8px;color:#334;word-break:break-all;cursor:pointer}
+.pathrow code:hover{background:#e9eefc}
+.openbtn{flex:none;border:1px solid #cdd6e4;background:#fff;color:#1a73e8;border-radius:6px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer}
+.openbtn:hover{background:#eef4ff}
+.openbtn:disabled{opacity:.5;cursor:default}
+.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:16px}
+.statcard{background:#f6f8fb;border:1px solid #e6e9ee;border-radius:9px;padding:11px 12px}
+.statcard .sv{font-size:20px;font-weight:800;color:#1f2a3a}
+.statcard .sl{font-size:12px;color:#6b7686;margin-top:2px}
+.statsec{font-size:13px;font-weight:700;color:#27364a;margin:16px 0 8px}
+.bar{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px}
+.bar .bn{width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#334;flex:none}
+.bar .bt{flex:1;background:#eef1f6;border-radius:4px;height:16px;position:relative;overflow:hidden}
+.bar .bf{position:absolute;left:0;top:0;bottom:0;background:#6c8ae4;border-radius:4px}
+.bar .bc{width:60px;text-align:right;color:#56657a;flex:none;font-variant-numeric:tabular-nums}
+.setnote{font-size:12px;color:#8a94a3;margin-top:4px}
 #lightbox .lbclose{position:absolute;top:18px;right:24px;color:#fff;font-size:30px;line-height:1;cursor:pointer;opacity:.85;user-select:none}
 #lightbox .lbclose:hover{opacity:1}
 .remenu{position:absolute;background:#2b2f36;color:#fff;border-radius:8px;padding:8px 10px;font-size:12px;z-index:20;max-width:240px;box-shadow:0 4px 14px rgba(0,0,0,.25);pointer-events:none}
@@ -959,7 +1117,7 @@ main{flex:1;display:flex;min-height:0}
 .empty{color:#99a;text-align:center;margin-top:40px;font-size:13px}
 </style></head><body>
 <header><h1>Teams Record Viewer</h1>
-<nav><button id="tabKt" class="on">워크스페이스-채널</button><button id="tabKm">1:1 대화</button></nav><div class="searchbar"><input id="searchQ" placeholder="대화 검색" autocomplete="off"><button id="btnSearch" title="검색">⌕</button></div><span id="rstat" class="rstat"></span><button id="btnRefresh" class="refbtn" title="라이브 DB를 스냅샷·복호화해 누적 아카이브에 최신 내용을 append합니다">↻ 새로고침</button><select id="autoRef" class="autoref" title="선택한 간격마다 자동으로 새로고침합니다"><option value="0">자동 갱신: 없음</option><option value="1">자동 갱신: 1분</option><option value="5">자동 갱신: 5분</option><option value="10">자동 갱신: 10분</option><option value="30">자동 갱신: 30분</option><option value="60">자동 갱신: 60분</option></select><div class="versionbar"><span id="updstat"></span><a id="verbadge">v__LOCAL_VERSION__</a><button id="updbtn" hidden>업데이트</button></div>
+<nav><button id="tabKt" class="on">워크스페이스-채널</button><button id="tabKm">1:1 대화</button></nav><div class="searchbar"><input id="searchQ" placeholder="대화 검색" autocomplete="off"><button id="btnSearch" title="검색">⌕</button></div><span id="rstat" class="rstat"></span><button id="btnRefresh" class="refbtn" title="라이브 DB를 스냅샷·복호화해 누적 아카이브에 최신 내용을 append합니다">↻ 새로고침</button><select id="autoRef" class="autoref" title="선택한 간격마다 자동으로 새로고침합니다"><option value="0">자동 갱신: 없음</option><option value="1">자동 갱신: 1분</option><option value="5">자동 갱신: 5분</option><option value="10">자동 갱신: 10분</option><option value="30">자동 갱신: 30분</option><option value="60">자동 갱신: 60분</option></select><button id="btnSettings" class="refbtn" title="설정 · 동작 구조 · 통계">⚙</button><div class="versionbar"><span id="updstat"></span><a id="verbadge">v__LOCAL_VERSION__</a><button id="updbtn" hidden>업데이트</button></div>
 </header>
 <main><aside id="list"></aside>
 <section id="msgs"><div id="msgHead"><span id="msgTitle"></span><button id="btnDlMd" class="refbtn" title="현재 대화를 Markdown 으로 저장" hidden>⬇ 다운로드</button></div><div id="msgBody"><div class="empty">좌측에서 채널 또는 대화를 선택하세요</div></div></section>
@@ -967,6 +1125,12 @@ main{flex:1;display:flex;min-height:0}
 <div id="pop" hidden></div>
 <div id="remenu" class="remenu" hidden></div>
 <div id="lightbox" hidden><span class="lbclose" title="닫기 (ESC)">&times;</span><img id="lbimg" src="" alt=""></div>
+<div id="settings" hidden><div class="setbox">
+<div class="sethead"><span>설정 · 정보</span><span class="setclose" id="setClose" title="닫기">&times;</span></div>
+<div class="settabs"><button id="stbPaths" class="seton" data-st="paths">동작 구조 · 폴더</button><button id="stbStats" data-st="stats">통계</button></div>
+<div id="stPaths" class="setpane"></div>
+<div id="stStats" class="setpane" hidden></div>
+</div></div>
 <script>
 let B=null,MY='',MYKM='',selEl=null,CUR=null,SEARCH=null;
 const $=s=>document.querySelector(s);
@@ -1420,6 +1584,90 @@ async function doUpdate(){
   }catch(e){st.textContent='업데이트 오류: '+e;alert(st.textContent);}
   btn.disabled=false;
 }
+let SET_STATS=null;
+function openSettings(){$('#settings').hidden=false;document.body.style.overflow='hidden';setTab2('paths');}
+function closeSettings(){$('#settings').hidden=true;document.body.style.overflow='';}
+function setTab2(which){
+  $('#stbPaths').classList.toggle('seton',which==='paths');
+  $('#stbStats').classList.toggle('seton',which==='stats');
+  $('#stPaths').hidden=which!=='paths';
+  $('#stStats').hidden=which!=='stats';
+  if(which==='paths')loadPaths();else loadStats();
+}
+async function openFolder(path,btn){
+  if(btn){btn.disabled=true;}
+  try{
+    const r=await fetch('/api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})});
+    const j=await r.json();
+    if(!j.ok)alert('열 수 없습니다: '+(j.error||'알 수 없는 오류'));
+  }catch(e){alert('열기 오류: '+e);}
+  if(btn){btn.disabled=false;}
+}
+async function loadPaths(){
+  const box=$('#stPaths');box.innerHTML='<div class="setnote">불러오는 중...</div>';
+  try{
+    const d=await (await fetch('/api/paths')).json();
+    box.innerHTML='';
+    const intro=div('setintro');
+    intro.textContent='Teams Record 는 Knox Teams 의 암호화된 대화 DB 를 읽기 전용으로 복사·복호화해 누적 아카이브로 모아 두고, 그 아카이브를 이 화면으로 보여 줍니다. 아래는 그 과정에서 사용하는 폴더와 파일입니다. 경로나 [열기] 를 누르면 파일 탐색기로 해당 폴더가 열립니다.';
+    box.appendChild(intro);
+    for(const it of d.items){
+      const row=div('pathrow');
+      const pl=div('pl');pl.appendChild(document.createTextNode((it.kind==='folder'?'📁 ':'📄 ')+it.label));
+      if(!it.exists){const m=document.createElement('span');m.className='pmiss';m.textContent='아직 없음';pl.appendChild(m);}
+      row.appendChild(pl);
+      const pd=div('pd');pd.textContent=it.desc;row.appendChild(pd);
+      const r2=div('prow2');
+      const code=document.createElement('code');code.textContent=it.path;code.title='클릭하면 탐색기로 열기';
+      code.onclick=()=>openFolder(it.path,null);
+      const ob=document.createElement('button');ob.className='openbtn';ob.textContent='열기';
+      ob.onclick=()=>openFolder(it.path,ob);
+      r2.appendChild(code);r2.appendChild(ob);row.appendChild(r2);
+      box.appendChild(row);
+    }
+  }catch(e){box.innerHTML='<div class="setnote">경로를 불러오지 못했습니다: '+e+'</div>';}
+}
+function statCard(v,l){const c=div('statcard');const a=div('sv');a.textContent=v;const b=div('sl');b.textContent=l;c.appendChild(a);c.appendChild(b);return c;}
+function barList(parent,items){
+  const max=items.reduce((m,x)=>Math.max(m,x.count),0)||1;
+  for(const x of items){
+    const row=div('bar');
+    const bn=div('bn');bn.textContent=x.name;bn.title=x.name;
+    const bt=div('bt');const bf=div('bf');bf.style.width=Math.max(2,Math.round(x.count/max*100))+'%';bt.appendChild(bf);
+    const bc=div('bc');bc.textContent=x.count.toLocaleString();
+    row.appendChild(bn);row.appendChild(bt);row.appendChild(bc);parent.appendChild(row);
+  }
+  if(!items.length){const e=div('setnote');e.textContent='데이터 없음';parent.appendChild(e);}
+}
+async function loadStats(){
+  const box=$('#stStats');
+  if(SET_STATS){renderStats(box,SET_STATS);return;}
+  box.innerHTML='<div class="setnote">집계 중...</div>';
+  try{SET_STATS=await (await fetch('/api/stats')).json();renderStats(box,SET_STATS);}
+  catch(e){box.innerHTML='<div class="setnote">통계를 불러오지 못했습니다: '+e+'</div>';}
+}
+function renderStats(box,d){
+  box.innerHTML='';
+  const s=d.summary||{};
+  const g=div('statgrid');
+  g.appendChild(statCard((s.channels||0).toLocaleString(),'채널 수'));
+  g.appendChild(statCard((s.rooms||0).toLocaleString(),'1:1·그룹 방'));
+  g.appendChild(statCard((s.contacts||0).toLocaleString(),'연락처'));
+  g.appendChild(statCard((s.kt_total||0).toLocaleString(),'채널 메시지'));
+  g.appendChild(statCard((s.km_total||0).toLocaleString(),'1:1·그룹 메시지'));
+  g.appendChild(statCard(((s.kt_total||0)+(s.km_total||0)).toLocaleString(),'전체 메시지'));
+  box.appendChild(g);
+  if(s.first||s.last){
+    const span=div('setnote');
+    span.textContent='보관 기간: '+(s.first?fmtSearchT(s.first):'?')+' ~ '+(s.last?fmtSearchT(s.last):'?');
+    box.appendChild(span);
+  }
+  const sec=(t)=>{const h=div('statsec');h.textContent=t;box.appendChild(h);const w=div('');box.appendChild(w);return w;};
+  barList(sec('발화자별 발화량 (상위 20)'),d.top_talkers||[]);
+  barList(sec('채널별 메시지 (상위 15)'),d.top_channels||[]);
+  barList(sec('1:1·그룹 방별 메시지 (상위 15)'),d.top_rooms||[]);
+  barList(sec('메시지 유형 분포'),d.types||[]);
+}
 function openLightbox(src){const lb=$('#lightbox'),im=$('#lbimg');im.src=src;lb.hidden=false;document.body.style.overflow='hidden';}
 function closeLightbox(){const lb=$('#lightbox');lb.hidden=true;$('#lbimg').src='';document.body.style.overflow='';}
 $('#lightbox').onclick=e=>{if(e.target.id!=='lbimg')closeLightbox();};
@@ -1430,6 +1678,12 @@ $('#searchQ').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch();});
 $('#searchQ').addEventListener('input',e=>{if(!e.target.value.trim()&&SEARCH){SEARCH=null;if(CURTAB==='kt')renderKt();else renderKm();}});
 $('#btnRefresh').onclick=doRefresh;
 $('#updbtn').onclick=doUpdate;
+$('#btnSettings').onclick=openSettings;
+$('#setClose').onclick=closeSettings;
+$('#stbPaths').onclick=()=>setTab2('paths');
+$('#stbStats').onclick=()=>setTab2('stats');
+$('#settings').onclick=e=>{if(e.target.id==='settings')closeSettings();};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden)closeSettings();});
 (async()=>{checkUpdate();B=await (await fetch('/api/bootstrap')).json();MY=B.my;MYKM=B.my_km||B.my;renderKt();})();
 </script></body></html>'''
 
@@ -1488,6 +1742,16 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == '/api/open':
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+                data = json.loads(self.rfile.read(length) or b'{}')
+                ok, err = open_path(str(data.get('path') or ''))
+            except Exception as e:
+                ok, err = False, str(e)[:200]
+            self._send(json.dumps({'ok': ok, 'error': err}, ensure_ascii=False).encode('utf-8'),
+                       'application/json; charset=utf-8')
+            return
         if u.path == '/api/update':
             if not _UPDATE_LOCK.acquire(blocking=False):
                 self._send(json.dumps({'ok': False, 'error': 'already'}).encode('utf-8'),
@@ -1562,6 +1826,12 @@ class H(BaseHTTPRequestHandler):
                 qs = parse_qs(u.query)
                 term = (qs.get('q') or [''])[0].strip()
                 self._send(json.dumps(api_search(term), ensure_ascii=False).encode('utf-8'),
+                           'application/json; charset=utf-8')
+            elif u.path == '/api/paths':
+                self._send(json.dumps(collect_paths(), ensure_ascii=False).encode('utf-8'),
+                           'application/json; charset=utf-8')
+            elif u.path == '/api/stats':
+                self._send(json.dumps(api_stats(), ensure_ascii=False).encode('utf-8'),
                            'application/json; charset=utf-8')
             elif u.path == '/favicon.ico':
                 ico = base64.b64decode(FAVICON_ICO_B64)
