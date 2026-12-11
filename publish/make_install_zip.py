@@ -15,11 +15,12 @@ ZIP_PATH = DIST / f"teams-record-v{VERSION}-install.zip"
 
 WHITELIST = (
     "install.bat", "README.md", "VERSION",
+    "uninstall.bat",
     "publish/README.md", "publish/install.bat", "publish/install.ps1", "publish/install-select.ps1",
     "lite/app/trlite.py", "lite/setup/lite-install.ps1", "lite/setup/lite-uninstall.ps1",
     "lite/teams-record-lite.bat", "lite/uninstall.bat", "lite/README.md", "lite/AGENT.md",
     "publish/setup.bat", "publish/setup.ps1", "publish/capture-key.bat",
-    "publish/uninstall.bat", "publish/uninstall.ps1",
+    "publish/uninstall.bat", "publish/uninstall.ps1", "publish/uninstall-select.ps1",
     "publish/work/decrypt_export.js", "publish/work/sqlite3.js",
     "publish/work/sqlite3-binding.js", "publish/work/trace.js",
     "publish/work/spawn_key.py", "publish/work/hook_napi.py",

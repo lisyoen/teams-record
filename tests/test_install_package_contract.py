@@ -99,3 +99,17 @@ def test_existing_key_skips_frida_and_capture():
     assert "$ErrorActionPreference = 'Continue'" in install
     assert "2>&1 | Out-Null" in install
     assert "$ErrorActionPreference = $prevEap" in install
+
+
+def test_root_uninstall_bat_present_and_wired():
+    """1.4.6: 설치 zip 최상위에 uninstall.bat 이 있고, viewer+CLI 를 모두 제거하며 데이터는 기본 보존."""
+    assert "uninstall.bat" in builder.WHITELIST
+    assert "publish/uninstall-select.ps1" in builder.WHITELIST
+    bat = (ROOT / "uninstall.bat").read_text(encoding="utf-8", errors="ignore")
+    assert "publish\\uninstall-select.ps1" in bat
+    sel = (ROOT / "publish/uninstall-select.ps1").read_text(encoding="utf-8-sig")
+    assert sel.startswith("[CmdletBinding()]")
+    assert "lite\\setup\\lite-uninstall.ps1" in sel and "uninstall.ps1" in sel
+    # 기본은 데이터 보존: -DeleteData 는 removeData 일 때만 붙는다
+    assert "if ($removeData) { $viewerArgs += '-DeleteData' }" in sel
+    assert sel.index("Invoke-Uninstaller $CliUninstaller") < sel.index("Invoke-Uninstaller $ViewerUninstaller")
