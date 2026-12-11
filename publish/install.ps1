@@ -54,7 +54,8 @@ if (-not (Test-Admin)) {
 
 $LogDir = Join-Path $WorkDir 'logs'
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-$LogPath = Join-Path $LogDir (Get-Date -Format 'install-yyyyMMdd-HHmmss.log')
+# 1.4.3: 형식 문자열에 영문 글자를 넣으면 s(초)·t(오전/오후)·g(연호)로 바뀌어 파일명이 깨진다.
+$LogPath = Join-Path $LogDir ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 Start-Transcript -LiteralPath $LogPath -Force | Out-Null
 function Write-Step([string]$Message) { Write-Host ''; Write-Host "==== $Message ====" -ForegroundColor Cyan }
 function Write-OK([string]$Message) { Write-Host "[확인됨] $Message" -ForegroundColor Green }
@@ -173,7 +174,7 @@ try {
 
     Set-InstallStage '3/7 의존성 및 프로그램 파일 설치'
     $setup = Join-Path $PSScriptRoot 'setup.ps1'
-    $script:SetupLogPath = Join-Path $LogDir (Get-Date -Format 'setup-yyyyMMdd-HHmmss.log')
+    $script:SetupLogPath = Join-Path $LogDir ('setup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
     $setupErrorFile = Join-Path $LogDir 'setup-last-error.txt'
     Remove-Item -LiteralPath $setupErrorFile -Force -ErrorAction SilentlyContinue
     $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Quote-Arg $setup),'-InstallRoot',(Quote-Arg $InstallRoot),'-KnoxRoot',(Quote-Arg $KnoxRoot),'-LogFile',(Quote-Arg $script:SetupLogPath),'-ErrorFile',(Quote-Arg $setupErrorFile))

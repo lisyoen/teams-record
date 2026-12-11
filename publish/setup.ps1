@@ -367,6 +367,39 @@ function Install-NodeLts {
     Add-Summary "Node.js $version 및 npm 설치 완료"
 }
 
+function Install-ElectronBinaryDirect([string]$PackageDir) {
+    # 1.4.3: electron install.js 가 출력 없이 종료 코드 0 으로 끝나고 실행 파일을 받지 않는 PC 가 있다.
+    # GitHub 릴리스에서 zip 과 SHASUMS256.txt 를 PowerShell 로 직접 받아 SHA256 검증 후 dist 에 푼다.
+    $pkg = Get-Content -LiteralPath (Join-Path $PackageDir 'package.json') -Raw | ConvertFrom-Json
+    $ver = [string]$pkg.version
+    $arch = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'ia32' }
+    $name = "electron-v$ver-win32-$arch.zip"
+    $base = "https://github.com/electron/electron/releases/download/v$ver"
+    $tmp = Join-Path $env:TEMP ('teams-record-electron-' + (Get-Date -Format 'yyyyMMddHHmmss'))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'   # PowerShell 5.1 진행 표시는 큰 다운로드를 크게 늦춘다
+    try {
+        Write-ComponentStatus 'Electron' '설치 중' "GitHub 에서 $name 직접 다운로드"
+        $sumsFile = Join-Path $tmp 'SHASUMS256.txt'
+        Invoke-SystemDownload -Uri "$base/SHASUMS256.txt" -OutFile $sumsFile
+        $sums = Get-Content -LiteralPath $sumsFile -Raw
+        $m = [regex]::Match($sums, "(?m)^([0-9a-fA-F]{64})\s+\*?$([regex]::Escape($name))\s*$")
+        if (-not $m.Success) { throw "SHASUMS256.txt 에 $name 항목이 없습니다." }
+        $zip = Join-Path $tmp $name
+        Invoke-SystemDownload -Uri "$base/$name" -OutFile $zip
+        $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+        if ($hash -ne $m.Groups[1].Value.ToUpperInvariant()) { throw "Electron zip SHA256 이 맞지 않습니다: $zip" }
+        $dist = Join-Path $PackageDir 'dist'
+        if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+        Expand-Archive -LiteralPath $zip -DestinationPath $dist -Force
+        [IO.File]::WriteAllText((Join-Path $PackageDir 'path.txt'), 'electron.exe', (New-Object System.Text.UTF8Encoding($false)))
+    } finally {
+        $ProgressPreference = $prevProgress
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-ElectronDependencies {
     if (-not (Test-Path -LiteralPath (Join-Path $ElectronDir 'package-lock.json'))) {
         throw "Electron package-lock.json is missing: $ElectronDir"
@@ -407,9 +440,17 @@ function Install-ElectronDependencies {
         } finally {
             Pop-Location
         }
-        if ($installExit -ne 0 -or -not (Test-Path -LiteralPath $ElectronExe -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $ElectronExe -PathType Leaf)) {
             $tail = (($installLines | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 12) -join "`r`n"
-            throw "Electron executable was not installed: $ElectronExe (install.js 종료 코드 $installExit). 마지막 출력:`r`n$tail"
+            Write-Host "[확인] install.js 종료 코드 $installExit, 실행 파일 없음. 직접 다운로드로 전환합니다."
+            try {
+                Install-ElectronBinaryDirect (Split-Path -Parent $electronInstallJs)
+            } catch {
+                throw "Electron executable was not installed: $ElectronExe (install.js 종료 코드 $installExit, 직접 다운로드 실패: $($_.Exception.Message)). install.js 마지막 출력:`r`n$tail"
+            }
+            if (-not (Test-Path -LiteralPath $ElectronExe -PathType Leaf)) {
+                throw "Electron executable was not installed: $ElectronExe (직접 다운로드 후에도 없음)"
+            }
         }
     }
     Write-ComponentStatus 'Electron' '설치 완료' $ElectronExe
