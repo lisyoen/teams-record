@@ -77,3 +77,14 @@ def test_page_has_settings_ui(server):
                    'function openSettings', 'function loadStats', 'function openFolder',
                    "fetch('/api/open'", "fetch('/api/paths')", "fetch('/api/stats')"):
         assert needle in page, needle
+
+
+def test_paths_have_rules_and_stats_have_cards_data(server):
+    for it in server.collect_paths()['items']:
+        assert it.get('rule'), it['label']          # 환경별 경로 규칙 설명
+    st = server.api_stats()
+    assert st['summary']['talkers'] == 2
+    assert sum(m['count'] for m in st['monthly']) == 14 and all(len(m['name']) == 7 for m in st['monthly'])
+    page = server.PAGE
+    for needle in ("STAT_SEL", "statdetail", "el.onclick=()=>{STAT_SEL=c.k;show();}", "'경로 규칙: '+it.rule"):
+        assert needle in page, needle

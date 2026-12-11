@@ -837,21 +837,31 @@ def collect_paths():
     prd = _knox_prd()
     items = [
         {'label': 'Knox Teams 라이브 데이터', 'path': prd, 'kind': 'folder',
-         'desc': 'Knox Teams 가 대화를 저장하는 암호화 DB 폴더. 여기 DB 를 읽기 전용으로 복사해 복호화합니다.'},
+         'desc': 'Knox Teams 가 대화를 저장하는 암호화 DB 폴더. 여기 DB 를 읽기 전용으로 복사해 복호화합니다.',
+         'rule': 'Windows 사용자 계정마다 다릅니다: %APPDATA%\\KnoxTeams\\prd (보통 C:\\Users\\<사용자>\\AppData\\Roaming\\KnoxTeams\\prd). Knox Teams 가 정한 위치라 바꿀 수 없습니다.'},
         {'label': 'Knox Teams 썸네일 캐시', 'path': (os.path.join(prd, 'thumbs') if prd else ''), 'kind': 'folder',
-         'desc': 'Knox 이미지 미리보기 원본. 뷰어가 이미지 썸네일을 여기서 가져옵니다.'},
+         'desc': 'Knox 이미지 미리보기 원본. 뷰어가 이미지 썸네일을 여기서 가져옵니다.',
+         'rule': 'Knox Teams 라이브 데이터 폴더 아래의 thumbs 폴더입니다(사용자 계정마다 다름).'},
         {'label': '누적 대화 아카이브(DB)', 'path': _ARCHIVE, 'kind': 'file',
-         'desc': '복호화한 대화를 계속 모아 두는 뷰어 전용 DB. 화면은 이 파일을 읽어 보여 줍니다.'},
+         'desc': '복호화한 대화를 계속 모아 두는 뷰어 전용 DB. 화면은 이 파일을 읽어 보여 줍니다.',
+         'rule': 'Teams Record 설치 폴더 안에 만들어집니다. 설치 폴더가 바뀌면 함께 바뀝니다.'},
         {'label': '뷰어 썸네일 보관', 'path': THUMBS_DIR, 'kind': 'folder',
-         'desc': '뷰어가 모아 둔 이미지 썸네일.'},
+         'desc': '뷰어가 모아 둔 이미지 썸네일.',
+         'rule': 'Teams Record 설치 폴더 안의 thumbs 폴더입니다.'},
         {'label': 'Teams Record 설치 폴더', 'path': _ROOT, 'kind': 'folder',
-         'desc': '뷰어·Electron 등 프로그램 파일이 설치된 폴더.'},
+         'desc': '뷰어·Electron 등 프로그램 파일이 설치된 폴더.',
+         'rule': ('처음 설치할 때 설치 파일을 실행한 드라이브로 정해집니다. C 드라이브(시스템 드라이브)에서 실행하면 '
+                  '%LOCALAPPDATA%\\teams-record, D 드라이브 등 다른 드라이브에서 실행하면 그 드라이브의 \\teams-record 입니다. '
+                  '설치할 때 -InstallRoot 로 직접 지정할 수 있고, 다시 설치하면 기존 설치 위치를 그대로 씁니다.')},
         {'label': '작업·키 폴더', 'path': work, 'kind': 'folder',
-         'desc': 'DB 키(dbkey.secret), 복호화 작업 파일, 키 캡처 스크립트가 있는 폴더.'},
+         'desc': 'DB 키(dbkey.secret), 복호화 작업 파일, 키 캡처 스크립트가 있는 폴더.',
+         'rule': 'Windows 사용자 계정마다 다릅니다: %USERPROFILE%\\teams-record-work. 설치 폴더와 관계없이 항상 이 위치입니다.'},
         {'label': 'DB 키 파일', 'path': (os.path.join(work, 'dbkey.secret') if work else ''), 'kind': 'file',
-         'desc': 'Knox 로그인에서 캡처한 복호화 키. 이 키로만 Knox DB 를 열 수 있습니다.'},
+         'desc': 'Knox 로그인에서 캡처한 복호화 키. 이 키로만 Knox DB 를 열 수 있습니다.',
+         'rule': '작업·키 폴더 안에 있습니다. Windows 계정과 Knox 로그인마다 따로 캡처합니다.'},
         {'label': '로그 폴더', 'path': (os.path.join(work, 'logs') if work else ''), 'kind': 'folder',
-         'desc': '설치·갱신 로그 파일.'},
+         'desc': '설치·갱신 로그 파일.',
+         'rule': '작업·키 폴더 안의 logs 폴더입니다(사용자 계정마다 다름).'},
     ]
     out = []
     for it in items:
@@ -928,6 +938,14 @@ def api_stats():
             types[label] = types.get(label, 0) + r['c']
     type_list = [{'name': k, 'count': v} for k, v in sorted(types.items(), key=lambda kv: -kv[1])]
 
+    monthly = {}
+    for tbl in ('TB_KtMessage', 'TB_KmMessage'):
+        for r in rows("SELECT strftime('%%Y-%%m', SentTime/1000, 'unixepoch', 'localtime') m, COUNT(*) c "
+                      "FROM %s WHERE SentTime IS NOT NULL GROUP BY m" % tbl):
+            if r['m']:
+                monthly[r['m']] = monthly.get(r['m'], 0) + r['c']
+    month_list = [{'name': k, 'count': v} for k, v in sorted(monthly.items())]
+
     firsts = [x for x in (one('SELECT MIN(SentTime) t FROM TB_KtMessage', 't', None),
                           one('SELECT MIN(SentTime) t FROM TB_KmMessage', 't', None)) if x]
     lasts = [x for x in (one('SELECT MAX(SentTime) t FROM TB_KtMessage', 't', None),
@@ -937,13 +955,14 @@ def api_stats():
             'channels': one('SELECT COUNT(*) c FROM TB_Channel', 'c'),
             'rooms': one('SELECT COUNT(*) c FROM TB_Chatroom', 'c'),
             'contacts': len(cons),
+            'talkers': len(talk),
             'kt_total': one('SELECT COUNT(*) c FROM TB_KtMessage', 'c'),
             'km_total': one('SELECT COUNT(*) c FROM TB_KmMessage', 'c'),
             'first': min(firsts) if firsts else None,
             'last': max(lasts) if lasts else None,
         },
         'top_channels': top_ch, 'top_rooms': top_room,
-        'top_talkers': top_talk, 'types': type_list,
+        'top_talkers': top_talk, 'types': type_list, 'monthly': month_list,
     }
 
 
@@ -1097,8 +1116,13 @@ main{flex:1;display:flex;min-height:0}
 .openbtn{flex:none;border:1px solid #cdd6e4;background:#fff;color:#1a73e8;border-radius:6px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer}
 .openbtn:hover{background:#eef4ff}
 .openbtn:disabled{opacity:.5;cursor:default}
-.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:16px}
-.statcard{background:#f6f8fb;border:1px solid #e6e9ee;border-radius:9px;padding:11px 12px}
+.statgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:8px}
+.statcard{background:#f6f8fb;border:1px solid #e6e9ee;border-radius:9px;padding:10px 11px;cursor:pointer;user-select:none}
+.statcard:hover{border-color:#b9c9ee}
+.statcard.on{background:#eaf1ff;border-color:#1a73e8;box-shadow:0 0 0 1px #1a73e8 inset}
+.statcard .ss{font-size:11px;color:#8a94a3;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.statdetail{border-top:1px solid #e6e9ee;margin-top:8px}
+.pathrow .prule{font-size:11.5px;color:#7a6a2e;background:#fff8e1;border:1px solid #f3e3a8;border-radius:6px;padding:5px 8px;margin:0 0 7px;line-height:1.5}
 .statcard .sv{font-size:20px;font-weight:800;color:#1f2a3a}
 .statcard .sl{font-size:12px;color:#6b7686;margin-top:2px}
 .statsec{font-size:13px;font-weight:700;color:#27364a;margin:16px 0 8px}
@@ -1609,7 +1633,7 @@ async function loadPaths(){
     const d=await (await fetch('/api/paths')).json();
     box.innerHTML='';
     const intro=div('setintro');
-    intro.textContent='Teams Record 는 Knox Teams 의 암호화된 대화 DB 를 읽기 전용으로 복사·복호화해 누적 아카이브로 모아 두고, 그 아카이브를 이 화면으로 보여 줍니다. 아래는 그 과정에서 사용하는 폴더와 파일입니다. 경로나 [열기] 를 누르면 파일 탐색기로 해당 폴더가 열립니다.';
+    intro.textContent='Teams Record 는 Knox Teams 의 암호화된 대화 DB 를 읽기 전용으로 복사·복호화해 누적 아카이브로 모아 두고, 그 아카이브를 이 화면으로 보여 줍니다. 아래는 그 과정에서 사용하는 폴더와 파일이며, 표시된 경로는 이 PC 의 실제 위치입니다. 경로 규칙은 다른 PC·계정에서 위치가 어떻게 정해지는지 설명합니다. 경로나 [열기] 를 누르면 파일 탐색기로 해당 폴더가 열립니다.';
     box.appendChild(intro);
     for(const it of d.items){
       const row=div('pathrow');
@@ -1617,6 +1641,7 @@ async function loadPaths(){
       if(!it.exists){const m=document.createElement('span');m.className='pmiss';m.textContent='아직 없음';pl.appendChild(m);}
       row.appendChild(pl);
       const pd=div('pd');pd.textContent=it.desc;row.appendChild(pd);
+      if(it.rule){const pr=div('prule');pr.textContent='경로 규칙: '+it.rule;row.appendChild(pr);}
       const r2=div('prow2');
       const code=document.createElement('code');code.textContent=it.path;code.title='클릭하면 탐색기로 열기';
       code.onclick=()=>openFolder(it.path,null);
@@ -1646,27 +1671,40 @@ async function loadStats(){
   try{SET_STATS=await (await fetch('/api/stats')).json();renderStats(box,SET_STATS);}
   catch(e){box.innerHTML='<div class="setnote">통계를 불러오지 못했습니다: '+e+'</div>';}
 }
+let STAT_SEL='talkers';
 function renderStats(box,d){
   box.innerHTML='';
   const s=d.summary||{};
+  const n=v=>(v||0).toLocaleString();
+  const period=(s.first?fmtSearchT(s.first).slice(0,10):'?')+' ~ '+(s.last?fmtSearchT(s.last).slice(0,10):'?');
+  const cards=[
+    {k:'talkers',v:n(s.talkers),l:'발화자',sub:'발화자별 발화량',title:'발화자별 발화량 (상위 20, 채널+1:1 합산)',items:d.top_talkers},
+    {k:'channels',v:n(s.channels),l:'채널',sub:'메시지 '+n(s.kt_total)+'건',title:'채널별 메시지 (상위 15)',items:d.top_channels},
+    {k:'rooms',v:n(s.rooms),l:'1:1·그룹 방',sub:'메시지 '+n(s.km_total)+'건',title:'1:1·그룹 방별 메시지 (상위 15)',items:d.top_rooms},
+    {k:'types',v:n((s.kt_total||0)+(s.km_total||0)),l:'전체 메시지',sub:'유형 분포',title:'메시지 유형 분포',items:d.types},
+    {k:'monthly',v:(d.monthly||[]).length+'개월',l:'보관 기간',sub:period,title:'월별 메시지 수 (채널+1:1)',items:d.monthly},
+  ];
+  if(!cards.some(c=>c.k===STAT_SEL))STAT_SEL='talkers';
   const g=div('statgrid');
-  g.appendChild(statCard((s.channels||0).toLocaleString(),'채널 수'));
-  g.appendChild(statCard((s.rooms||0).toLocaleString(),'1:1·그룹 방'));
-  g.appendChild(statCard((s.contacts||0).toLocaleString(),'연락처'));
-  g.appendChild(statCard((s.kt_total||0).toLocaleString(),'채널 메시지'));
-  g.appendChild(statCard((s.km_total||0).toLocaleString(),'1:1·그룹 메시지'));
-  g.appendChild(statCard(((s.kt_total||0)+(s.km_total||0)).toLocaleString(),'전체 메시지'));
-  box.appendChild(g);
-  if(s.first||s.last){
-    const span=div('setnote');
-    span.textContent='보관 기간: '+(s.first?fmtSearchT(s.first):'?')+' ~ '+(s.last?fmtSearchT(s.last):'?');
-    box.appendChild(span);
+  const detail=div('statdetail');
+  const show=()=>{
+    for(const el of g.children)el.classList.toggle('on',el.dataset.k===STAT_SEL);
+    const c=cards.find(x=>x.k===STAT_SEL);
+    detail.innerHTML='';
+    const h=div('statsec');h.textContent=c.title;detail.appendChild(h);
+    const w=div('');detail.appendChild(w);barList(w,c.items||[]);
+  };
+  for(const c of cards){
+    const el=statCard(c.v,c.l);el.dataset.k=c.k;
+    const sb=div('ss');sb.textContent=c.sub;el.appendChild(sb);
+    el.onclick=()=>{STAT_SEL=c.k;show();};
+    g.appendChild(el);
   }
-  const sec=(t)=>{const h=div('statsec');h.textContent=t;box.appendChild(h);const w=div('');box.appendChild(w);return w;};
-  barList(sec('발화자별 발화량 (상위 20)'),d.top_talkers||[]);
-  barList(sec('채널별 메시지 (상위 15)'),d.top_channels||[]);
-  barList(sec('1:1·그룹 방별 메시지 (상위 15)'),d.top_rooms||[]);
-  barList(sec('메시지 유형 분포'),d.types||[]);
+  box.appendChild(g);
+  const hint=div('setnote');hint.textContent='카드를 누르면 아래에 해당 통계가 표시됩니다. 연락처 '+n(s.contacts)+'명.';
+  box.appendChild(hint);
+  box.appendChild(detail);
+  show();
 }
 function openLightbox(src){const lb=$('#lightbox'),im=$('#lbimg');im.src=src;lb.hidden=false;document.body.style.overflow='hidden';}
 function closeLightbox(){const lb=$('#lightbox');lb.hidden=true;$('#lbimg').src='';document.body.style.overflow='';}
