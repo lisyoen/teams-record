@@ -61,7 +61,7 @@ def test_stats_counts_and_talkers(server):
     assert st['summary']['channels'] == 1 and st['summary']['rooms'] == 1
     names = {t['name']: t['count'] for t in st['top_talkers']}
     assert names.get('나') == 5 + 4 and names.get('홍길동') == 5   # kt+km 합산, 이름 매핑
-    assert st['top_channels'][0] == {'name': '공지', 'count': 10}
+    assert st['top_channels'][0]['name'] == '공지' and st['top_channels'][0]['count'] == 10
     tmap = {t['name']: t['count'] for t in st['types']}
     assert tmap.get('텍스트') and tmap.get('파일·이미지')
 
@@ -88,3 +88,14 @@ def test_paths_have_rules_and_stats_have_cards_data(server):
     page = server.PAGE
     for needle in ("STAT_SEL", "statdetail", "el.onclick=()=>{STAT_SEL=c.k;show();}", "'경로 규칙: '+it.rule"):
         assert needle in page, needle
+
+
+def test_channel_stats_have_workspace_full_name_and_wider_box(server):
+    con = server.sqlite3.connect(server.DB)
+    con.execute('CREATE TABLE IF NOT EXISTS TB_Workspace(WorkspaceID TEXT,Title TEXT,WorkspaceColor TEXT,DisplayIndex INTEGER)')
+    con.execute("INSERT INTO TB_Workspace VALUES('w1','영업팀','',0)")
+    con.commit(); con.close()
+    st = server.api_stats()
+    assert st['top_channels'][0]['full'] == '영업팀-공지'
+    assert 'bn.title=x.full||x.name' in server.PAGE
+    assert '.setbox{background:#fff;width:1080px;' in server.PAGE

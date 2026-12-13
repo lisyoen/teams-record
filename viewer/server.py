@@ -917,8 +917,15 @@ def api_stats():
     def talker_name(uid):
         return (cons.get(str(uid), {}) or {}).get('LocalName') or str(uid)
 
-    top_ch = [{'name': ch_titles.get(r['i']) or ('(채널 ' + str(r['i'])[:8] + ')'), 'count': r['c']}
-              for r in rows('SELECT ChannelID i, COUNT(*) c FROM TB_KtMessage GROUP BY ChannelID ORDER BY c DESC LIMIT 15')]
+    ws_title = {r['w']: (r.get('t') or '') for r in rows('SELECT WorkspaceID w, Title t FROM TB_Workspace')}
+    ch_ws = {}
+    for r in rows('SELECT ChannelID i, WorkspaceID w FROM TB_Channel'):
+        ch_ws.setdefault(r['i'], ws_title.get(r['w'], ''))
+    top_ch = []
+    for r in rows('SELECT ChannelID i, COUNT(*) c FROM TB_KtMessage GROUP BY ChannelID ORDER BY c DESC LIMIT 15'):
+        name = ch_titles.get(r['i']) or ('(채널 ' + str(r['i'])[:8] + ')')
+        ws = ch_ws.get(r['i'], '')
+        top_ch.append({'name': name, 'full': (ws + '-' + name) if ws else name, 'count': r['c']})
     top_room = [{'name': room_title.get(r['i']) or ('(방 ' + str(r['i'])[:8] + ')'), 'count': r['c']}
                 for r in rows('SELECT ChatroomId i, COUNT(*) c FROM TB_KmMessage GROUP BY ChatroomId ORDER BY c DESC LIMIT 15')]
 
@@ -1097,7 +1104,7 @@ main{flex:1;display:flex;min-height:0}
 #lightbox img{width:94vw;height:92vh;object-fit:contain;cursor:default;filter:drop-shadow(0 8px 40px rgba(0,0,0,.5))}
 #settings{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}
 #settings[hidden]{display:none}
-.setbox{background:#fff;width:720px;max-width:94vw;max-height:88vh;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 50px rgba(0,0,0,.35)}
+.setbox{background:#fff;width:1080px;max-width:94vw;max-height:88vh;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 50px rgba(0,0,0,.35)}
 .sethead{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid #e6e9ee;font-weight:700;font-size:15px}
 .setclose{cursor:pointer;font-size:24px;line-height:1;color:#8a94a3}
 .setclose:hover{color:#444}
@@ -1127,7 +1134,7 @@ main{flex:1;display:flex;min-height:0}
 .statcard .sl{font-size:12px;color:#6b7686;margin-top:2px}
 .statsec{font-size:13px;font-weight:700;color:#27364a;margin:16px 0 8px}
 .bar{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px}
-.bar .bn{width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#334;flex:none}
+.bar .bn{width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#334;flex:none}
 .bar .bt{flex:1;background:#eef1f6;border-radius:4px;height:16px;position:relative;overflow:hidden}
 .bar .bf{position:absolute;left:0;top:0;bottom:0;background:#6c8ae4;border-radius:4px}
 .bar .bc{width:60px;text-align:right;color:#56657a;flex:none;font-variant-numeric:tabular-nums}
@@ -1657,7 +1664,7 @@ function barList(parent,items){
   const max=items.reduce((m,x)=>Math.max(m,x.count),0)||1;
   for(const x of items){
     const row=div('bar');
-    const bn=div('bn');bn.textContent=x.name;bn.title=x.name;
+    const bn=div('bn');bn.textContent=x.name;bn.title=x.full||x.name;row.title=x.full||x.name;
     const bt=div('bt');const bf=div('bf');bf.style.width=Math.max(2,Math.round(x.count/max*100))+'%';bt.appendChild(bf);
     const bc=div('bc');bc.textContent=x.count.toLocaleString();
     row.appendChild(bn);row.appendChild(bt);row.appendChild(bc);parent.appendChild(row);
